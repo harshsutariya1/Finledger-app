@@ -1,0 +1,6 @@
+{
+  "name": "FinLedger",
+  "description": "Smart dark-mode personal finance, account ledger, and AI quick-log expense tracker.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,184 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "User preferences and currency settings for FinLedger.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Authenticated Firebase Auth UID."
+        },
+        "currencySymbol": {
+          "type": "string",
+          "enum": ["₹", "$", "€", "£"],
+          "description": "Selected display currency symbol."
+        },
+        "showBalance": {
+          "type": "boolean",
+          "description": "Whether account balances are visible by default."
+        },
+        "monthlyBudget": {
+          "type": "number",
+          "description": "Optional monthly spending target."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": ["userId", "currencySymbol", "showBalance", "createdAt", "updatedAt"]
+    },
+    "Account": {
+      "title": "Account",
+      "description": "A cash, bank account, wallet, credit card, loan, borrowed, or lent ledger.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID."
+        },
+        "name": {
+          "type": "string",
+          "description": "Display name of the account."
+        },
+        "type": {
+          "type": "string",
+          "enum": ["CASH", "BANK_ACCOUNT", "WALLET", "CREDIT_CARD", "LOAN", "BORROWED", "LENT"],
+          "description": "Account category type."
+        },
+        "balance": {
+          "type": "number",
+          "description": "Current computed balance of the account. Negative values represent liabilities owed."
+        },
+        "initialBalance": {
+          "type": "number",
+          "description": "Opening balance when the account was created."
+        },
+        "linkedPaymentModes": {
+          "type": "array",
+          "description": "Linked modes like UPI or Debit Card (max 10)."
+        },
+        "creditLimit": {
+          "type": "number",
+          "description": "Optional credit card limit or original loan principal."
+        },
+        "dueDay": {
+          "type": "integer",
+          "description": "Optional monthly due day (1-31) for credit cards, loans, or borrowed accounts."
+        },
+        "counterparty": {
+          "type": "string",
+          "description": "Optional lender, bank, or person name for loans, borrowing, or lending."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": ["userId", "name", "type", "balance", "initialBalance", "linkedPaymentModes", "createdAt", "updatedAt"]
+    },
+    "Transaction": {
+      "title": "Transaction",
+      "description": "An expense, income, transfer, or balance adjustment entry.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID."
+        },
+        "type": {
+          "type": "string",
+          "enum": ["EXPENSE", "INCOME", "TRANSFER", "ADJUSTMENT"],
+          "description": "Transaction kind."
+        },
+        "amount": {
+          "type": "number",
+          "description": "Positive monetary amount."
+        },
+        "category": {
+          "type": "string",
+          "description": "Category label such as Shopping, Food, Salary."
+        },
+        "accountId": {
+          "type": "string",
+          "description": "Primary or source account document ID."
+        },
+        "accountName": {
+          "type": "string",
+          "description": "Denormalized primary or source account name."
+        },
+        "toAccountId": {
+          "type": "string",
+          "description": "Destination account document ID for transfers."
+        },
+        "toAccountName": {
+          "type": "string",
+          "description": "Denormalized destination account name for transfers."
+        },
+        "paymentModeLabel": {
+          "type": "string",
+          "description": "Optional payment mode label such as UPI or Debit Card."
+        },
+        "note": {
+          "type": "string",
+          "description": "Optional description or memo."
+        },
+        "tags": {
+          "type": "array",
+          "description": "Optional tags (max 10)."
+        },
+        "attachmentUri": {
+          "type": "string",
+          "description": "Optional local photo attachment URI."
+        },
+        "adjustmentDirection": {
+          "type": "string",
+          "enum": ["CREDIT", "DEBIT"],
+          "description": "Direction when type is ADJUSTMENT."
+        },
+        "timestampEpochMs": {
+          "type": "integer",
+          "description": "User-selected transaction date and time in epoch milliseconds."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": ["userId", "type", "amount", "category", "accountId", "accountName", "tags", "timestampEpochMs", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Per-user settings and preferences."
+    },
+    "/users/{userId}/accounts/{accountId}": {
+      "schema": { "$ref": "#/entities/Account" },
+      "description": "Per-user bank accounts, wallets, credit cards, and cash."
+    },
+    "/users/{userId}/transactions/{transactionId}": {
+      "schema": { "$ref": "#/entities/Transaction" },
+      "description": "Per-user financial transactions and ledger entries."
+    }
+  }
+}

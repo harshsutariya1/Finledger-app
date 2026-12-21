@@ -1,0 +1,329 @@
+const {
+  initializeTestEnvironment,
+  assertFails,
+  assertSucceeds,
+} = require("@firebase/rules-unit-testing");
+const { test, before, after, beforeEach } = require("node:test");
+const fs = require("node:fs");
+
+let testEnv;
+const PROJECT_ID = process.env.GCP_PROJECT || "demo-no-project";
+const ALICE_UID = "alice_123";
+const BOB_UID = "bob_456";
+
+const [emulatorHost, emulatorPortStr] = (process.env.FIRESTORE_EMULATOR_HOST || "127.0.0.1:8085").split(":");
+const emulatorPort = parseInt(emulatorPortStr, 10);
+
+before(async () => {
+  const rules = fs.readFileSync("./firestore.rules", "utf8");
+  testEnv = await initializeTestEnvironment({
+    projectId: PROJECT_ID,
+    firestore: {
+      rules,
+      host: emulatorHost,
+      port: emulatorPort,
+    },
+  });
+});
+
+after(async () => {
+  if (testEnv) {
+    await testEnv.cleanup();
+  }
+});
+
+beforeEach(async () => {
+  if (testEnv) {
+    await testEnv.clearFirestore();
+  }
+});
+
+test("Unauthenticated user cannot read or write any FinLedger data", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const now = new Date(Date.now() - 1000);
+  await assertFails(unauthDb.collection("users").doc(ALICE_UID).get());
+  await assertFails(unauthDb.collection("users").doc(ALICE_UID).collection("accounts").get());
+  await assertFails(
+    unauthDb.collection("users").doc(ALICE_UID).collection("accounts").doc("cash_1").set({
+      userId: ALICE_UID,
+      name: "Cash",
+      type: "CASH",
+      balance: 0,
+      initialBalance: 0,
+      linkedPaymentModes: [],
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+});
+
+test("Authenticated user can manage own profile, accounts, and transactions", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const created = new Date(Date.now() - 5000);
+  const updated = new Date(Date.now() - 1000);
+
+  // UserProfile create & partial update
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      currencySymbol: "₹",
+      showBalance: true,
+      monthlyBudget: 25000,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      showBalance: false,
+      updatedAt: updated,
+    })
+  );
+
+  // Account create & update
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("accounts").doc("cash_1").set({
+      userId: ALICE_UID,
+      name: "Cash",
+      type: "CASH",
+      balance: 2100,
+      initialBalance: 2100,
+      linkedPaymentModes: [],
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("accounts").doc("bank_1").set({
+      userId: ALICE_UID,
+      name: "HDFC Bank",
+      type: "BANK_ACCOUNT",
+      balance: 50000,
+      initialBalance: 50000,
+      linkedPaymentModes: ["UPI", "Debit Card"],
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Expense Transaction (mirrors Kotlin map without @DocumentId `id` and without null optional fields)
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("transactions").doc("tx_1").set({
+      userId: ALICE_UID,
+      type: "EXPENSE",
+      amount: 100,
+      category: "Shopping",
+      accountId: "cash_1",
+      accountName: "Cash",
+      note: "Milk",
+      tags: ["groceries"],
+      timestampEpochMs: Date.now() - 2000,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Transfer Transaction referencing both existing accounts
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("transactions").doc("tx_2").set({
+      userId: ALICE_UID,
+      type: "TRANSFER",
+      amount: 500,
+      category: "Transfer",
+      accountId: "bank_1",
+      accountName: "HDFC Bank",
+      toAccountId: "cash_1",
+      toAccountName: "Cash",
+      tags: [],
+      timestampEpochMs: Date.now() - 1500,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Account balance update
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("accounts").doc("cash_1").update({
+      balance: 2000,
+      updatedAt: updated,
+    })
+  );
+
+  // List queries match Kotlin repositories
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("accounts").get()
+  );
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("transactions").orderBy("timestampEpochMs", "desc").get()
+  );
+});
+
+test("Cross-user isolation and schema/security violations are rejected", async () => {
+  const created = new Date(Date.now() - 5000);
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    const db = context.firestore();
+    await db.collection("users").doc(BOB_UID).collection("accounts").doc("bob_cash").set({
+      userId: BOB_UID,
+      name: "Bob Cash",
+      type: "CASH",
+      balance: 1000,
+      initialBalance: 1000,
+      linkedPaymentModes: [],
+      createdAt: created,
+      updatedAt: created,
+    });
+  });
+
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  await assertFails(aliceDb.collection("users").doc(BOB_UID).collection("accounts").get());
+  await assertFails(aliceDb.collection("users").doc(BOB_UID).collection("accounts").doc("bob_cash").get());
+  await assertFails(
+    aliceDb.collection("users").doc(BOB_UID).collection("accounts").doc("bob_cash").update({
+      balance: 99999,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Ghost field & @DocumentId `id` field rejected
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("accounts").doc("bad_acc").set({
+      id: "bad_acc",
+      userId: ALICE_UID,
+      name: "Bad",
+      type: "CASH",
+      balance: 0,
+      initialBalance: 0,
+      linkedPaymentModes: [],
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Future timestamp rejected
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("accounts").doc("future_acc").set({
+      userId: ALICE_UID,
+      name: "Future",
+      type: "CASH",
+      balance: 0,
+      initialBalance: 0,
+      linkedPaymentModes: [],
+      createdAt: new Date(Date.now() + 60000),
+      updatedAt: new Date(Date.now() + 60000),
+    })
+  );
+
+  // Orphaned transaction referencing non-existent account rejected
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("transactions").doc("orphan_tx").set({
+      userId: ALICE_UID,
+      type: "EXPENSE",
+      amount: 50,
+      category: "Food",
+      accountId: "non_existent",
+      accountName: "Ghost",
+      tags: [],
+      timestampEpochMs: Date.now() - 1000,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Prerequisite valid account for negative amount test
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("accounts").doc("acc_ok").set({
+      userId: ALICE_UID,
+      name: "OK",
+      type: "CASH",
+      balance: 100,
+      initialBalance: 100,
+      linkedPaymentModes: [],
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+  // Invalid negative amount rejected
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("transactions").doc("neg_tx").set({
+      userId: ALICE_UID,
+      type: "EXPENSE",
+      amount: -25,
+      category: "Food",
+      accountId: "acc_ok",
+      accountName: "OK",
+      tags: [],
+      timestampEpochMs: Date.now() - 1000,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Loan / Borrowed / Lent accounts with optional metadata allowed
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("accounts").doc("loan_home").set({
+      userId: ALICE_UID,
+      name: "Home Loan",
+      type: "LOAN",
+      balance: -2500000,
+      initialBalance: -2500000,
+      linkedPaymentModes: ["Autopay"],
+      creditLimit: 3000000,
+      dueDay: 5,
+      counterparty: "SBI",
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("accounts").doc("lent_rahul").set({
+      userId: ALICE_UID,
+      name: "Rahul",
+      type: "LENT",
+      balance: 5000,
+      initialBalance: 5000,
+      linkedPaymentModes: ["UPI"],
+      counterparty: "Rahul Verma",
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Invalid dueDay rejected
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("accounts").doc("bad_due").set({
+      userId: ALICE_UID,
+      name: "Bad Card",
+      type: "CREDIT_CARD",
+      balance: -1000,
+      initialBalance: -1000,
+      linkedPaymentModes: [],
+      dueDay: 35,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Editing an existing transaction allowed
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("transactions").doc("tx_edit").set({
+      userId: ALICE_UID,
+      type: "EXPENSE",
+      amount: 100,
+      category: "Shopping",
+      accountId: "acc_ok",
+      accountName: "OK",
+      tags: [],
+      timestampEpochMs: Date.now() - 2000,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("transactions").doc("tx_edit").update({
+      amount: 150,
+      note: "Updated note",
+      category: "Groceries",
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+});
