@@ -78,7 +78,9 @@ class AiFinanceAssistant {
         accounts: List<Account>,
         transactions: List<TransactionRecord>,
         profile: UserProfile?,
-        currencySymbol: String
+        currencySymbol: String,
+        emis: List<CreditCardEmi> = emptyList(),
+        bills: List<CreditCardBill> = emptyList()
     ): String {
         val now = Calendar.getInstance()
         val curYear = now.get(Calendar.YEAR)
@@ -136,11 +138,32 @@ class AiFinanceAssistant {
                 val meta = buildList {
                     acc.counterparty?.takeIf { it.isNotBlank() }?.let { add("with/lender: $it") }
                     acc.creditLimit?.takeIf { it > 0.0 }?.let { add("limit/principal: ${formatMoney(it, currencySymbol)}") }
+                    acc.statementDay?.let { add("statement day: $it") }
                     acc.dueDay?.let { add("due day: $it") }
+                    acc.emiAmount?.takeIf { it > 0.0 }?.let { add("monthly loan EMI: ${formatMoney(it, currencySymbol)}") }
+                    if (acc.accountType == AccountType.CREDIT_CARD) {
+                        val summary = computeCreditCardSummary(acc, emis, bills, transactions)
+                        summary.availableCredit?.let { add("available credit: ${formatMoney(it, currencySymbol)}") }
+                        if (summary.blockedEmiPrincipal > 0.0) add("EMI blocked: ${formatMoney(summary.blockedEmiPrincipal, currencySymbol)}")
+                    }
                     if (acc.linkedPaymentModes.isNotEmpty()) add("modes: ${acc.linkedPaymentModes.joinToString("/")}")
                 }
                 val suffix = if (meta.isNotEmpty()) " (${meta.joinToString(", ")})" else ""
                 appendLine("- ${acc.name} [${acc.accountType.label}]: ${formatMoney(acc.balance, currencySymbol)}$suffix")
+            }
+            if (emis.isNotEmpty()) {
+                appendLine()
+                appendLine("=== CREDIT CARD EMIs (${emis.size}) ===")
+                emis.forEach { e ->
+                    appendLine("- ${e.title} on ${e.accountName} [${e.emiStatus.label}]: ${formatMoney(e.monthlyInstallment, currencySymbol)}/mo | ${e.paidMonths}/${e.tenureMonths} paid | remaining principal ${formatMoney(e.remainingAmount, currencySymbol)} | billed day ${e.billingDay}")
+                }
+            }
+            if (bills.isNotEmpty()) {
+                appendLine()
+                appendLine("=== CREDIT CARD BILLS (${bills.size}) ===")
+                bills.take(30).forEach { b ->
+                    appendLine("- ${b.accountName} (${b.periodLabel}) [${b.billStatus.label}]: total ${formatMoney(b.totalDue, currencySymbol)}, paid ${formatMoney(b.paidAmount, currencySymbol)}, remaining ${formatMoney(b.remainingDue, currencySymbol)}, due ${formatDateFull(b.dueDateMs)}")
+                }
             }
             appendLine()
             appendLine("=== THIS MONTH EXPENSE BY CATEGORY ===")
@@ -186,10 +209,12 @@ class AiFinanceAssistant {
         transactions: List<TransactionRecord>,
         profile: UserProfile?,
         currencySymbol: String,
+        emis: List<CreditCardEmi> = emptyList(),
+        bills: List<CreditCardBill> = emptyList(),
         onChunk: (String) -> Unit
     ): Result<String> {
         val sysInstruction = content {
-            text(buildFinancialContext(accounts, transactions, profile, currencySymbol))
+            text(buildFinancialContext(accounts, transactions, profile, currencySymbol, emis, bills))
         }
         val normalizedHistory = mutableListOf<Content>()
         historyMessages

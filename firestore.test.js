@@ -327,3 +327,183 @@ test("Cross-user isolation and schema/security violations are rejected", async (
     })
   );
 });
+
+test("Credit card statementDay, emiAmount, EMIs, and bills rules enforce ownership and schema", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const created = new Date(Date.now() - 5000);
+  const updated = new Date(Date.now() - 1000);
+
+  // Valid credit card with statementDay & dueDay
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("accounts").doc("cc_hdfc").set({
+      userId: ALICE_UID,
+      name: "HDFC Millennia",
+      type: "CREDIT_CARD",
+      balance: -15000,
+      initialBalance: -15000,
+      linkedPaymentModes: ["Credit Card"],
+      creditLimit: 100000,
+      statementDay: 15,
+      dueDay: 5,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Valid loan with emiAmount
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("accounts").doc("loan_car").set({
+      userId: ALICE_UID,
+      name: "Car Loan",
+      type: "LOAN",
+      balance: -400000,
+      initialBalance: -400000,
+      linkedPaymentModes: ["Autopay"],
+      creditLimit: 500000,
+      dueDay: 10,
+      emiAmount: 11250,
+      counterparty: "ICICI",
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Invalid statementDay rejected
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("accounts").doc("cc_bad_stmt").set({
+      userId: ALICE_UID,
+      name: "Bad Card",
+      type: "CREDIT_CARD",
+      balance: 0,
+      initialBalance: 0,
+      linkedPaymentModes: [],
+      statementDay: 32,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Valid CreditCardEmi linked to existing card
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("emis").doc("emi_phone").set({
+      userId: ALICE_UID,
+      accountId: "cc_hdfc",
+      accountName: "HDFC Millennia",
+      title: "iPhone 16 No-Cost EMI",
+      totalAmount: 60000,
+      monthlyInstallment: 10000,
+      interestRateAnnual: 0,
+      processingFee: 199,
+      tenureMonths: 6,
+      paidMonths: 1,
+      remainingAmount: 50000,
+      billingDay: 15,
+      limitBlocked: true,
+      startTimestampMs: Date.now() - 3000000,
+      status: "ACTIVE",
+      note: "Amazon order",
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Update EMI installment progress
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("emis").doc("emi_phone").update({
+      paidMonths: 2,
+      remainingAmount: 40000,
+      lastPaidTimestampMs: Date.now() - 500,
+      updatedAt: updated,
+    })
+  );
+
+  // Orphaned EMI referencing missing card rejected
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("emis").doc("emi_orphan").set({
+      userId: ALICE_UID,
+      accountId: "missing_card",
+      accountName: "Ghost Card",
+      title: "Laptop",
+      totalAmount: 50000,
+      monthlyInstallment: 5000,
+      tenureMonths: 10,
+      paidMonths: 0,
+      remainingAmount: 50000,
+      billingDay: 5,
+      limitBlocked: true,
+      startTimestampMs: Date.now() - 1000,
+      status: "ACTIVE",
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Invalid EMI paidMonths > tenureMonths rejected
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("emis").doc("emi_bad_paid").set({
+      userId: ALICE_UID,
+      accountId: "cc_hdfc",
+      accountName: "HDFC Millennia",
+      title: "Bad EMI",
+      totalAmount: 10000,
+      monthlyInstallment: 2000,
+      tenureMonths: 5,
+      paidMonths: 6,
+      remainingAmount: 0,
+      billingDay: 5,
+      limitBlocked: true,
+      startTimestampMs: Date.now() - 1000,
+      status: "ACTIVE",
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Valid CreditCardBill linked to existing card
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("bills").doc("bill_dec").set({
+      userId: ALICE_UID,
+      accountId: "cc_hdfc",
+      accountName: "HDFC Millennia",
+      periodLabel: "Dec 2026",
+      statementDateMs: Date.now() - 100000,
+      dueDateMs: Date.now() + 864000000,
+      totalDue: 15000,
+      minimumDue: 750,
+      paidAmount: 0,
+      status: "UNPAID",
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Pay partial bill
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("bills").doc("bill_dec").update({
+      paidAmount: 5000,
+      status: "PARTIAL",
+      updatedAt: updated,
+    })
+  );
+
+  // Invalid bill status rejected
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("bills").doc("bill_dec").update({
+      status: "CANCELLED",
+      updatedAt: updated,
+    })
+  );
+
+  // Cross-user isolation on emis and bills
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("emis").doc("emi_phone").get());
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("bills").doc("bill_dec").get());
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("emis").get());
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("bills").get());
+
+  // List queries match Kotlin repository
+  await assertSucceeds(aliceDb.collection("users").doc(ALICE_UID).collection("emis").get());
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("bills").orderBy("statementDateMs", "desc").get()
+  );
+});

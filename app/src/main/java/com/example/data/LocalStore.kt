@@ -18,6 +18,8 @@ data class LocalSnapshot(
     val profile: UserProfile,
     val accounts: List<Account>,
     val transactions: List<TransactionRecord>,
+    val emis: List<CreditCardEmi> = emptyList(),
+    val bills: List<CreditCardBill> = emptyList(),
     val hasCustomProfileChanges: Boolean
 ) {
     /**
@@ -26,6 +28,8 @@ data class LocalSnapshot(
      */
     val hasDataToMigrate: Boolean
         get() = transactions.isNotEmpty() ||
+            emis.isNotEmpty() ||
+            bills.isNotEmpty() ||
             accounts.any { it.id != LocalStore.DEFAULT_CASH_ID || abs(it.balance) > 0.001 || it.linkedPaymentModes.isNotEmpty() } ||
             hasCustomProfileChanges
 }
@@ -37,6 +41,8 @@ class LocalStore(private val context: Context) {
         private val KEY_PROFILE = stringPreferencesKey("local_profile_json")
         private val KEY_ACCOUNTS = stringPreferencesKey("local_accounts_json")
         private val KEY_TRANSACTIONS = stringPreferencesKey("local_transactions_json")
+        private val KEY_EMIS = stringPreferencesKey("local_emis_json")
+        private val KEY_BILLS = stringPreferencesKey("local_bills_json")
         private val KEY_PROFILE_MODIFIED = stringPreferencesKey("local_profile_modified")
     }
 
@@ -80,6 +86,18 @@ class LocalStore(private val context: Context) {
         parseTransactions(prefs[KEY_TRANSACTIONS]).sortedByDescending { it.timestampEpochMs }
     }
 
+    val emisFlow: Flow<List<CreditCardEmi>> = context.finLedgerDataStore.data.map { prefs ->
+        parseEmis(prefs[KEY_EMIS]).sortedWith(
+            compareBy<CreditCardEmi> { if (it.emiStatus == EmiStatus.ACTIVE) 0 else 1 }
+                .thenBy { it.billingDay }
+                .thenBy { it.title.lowercase() }
+        )
+    }
+
+    val billsFlow: Flow<List<CreditCardBill>> = context.finLedgerDataStore.data.map { prefs ->
+        parseBills(prefs[KEY_BILLS]).sortedByDescending { it.statementDateMs }
+    }
+
     suspend fun ensureInitialized() {
         context.finLedgerDataStore.edit { prefs ->
             if (prefs[KEY_PROFILE] == null) {
@@ -91,6 +109,12 @@ class LocalStore(private val context: Context) {
             if (prefs[KEY_TRANSACTIONS] == null) {
                 prefs[KEY_TRANSACTIONS] = "[]"
             }
+            if (prefs[KEY_EMIS] == null) {
+                prefs[KEY_EMIS] = "[]"
+            }
+            if (prefs[KEY_BILLS] == null) {
+                prefs[KEY_BILLS] = "[]"
+            }
         }
     }
 
@@ -101,6 +125,8 @@ class LocalStore(private val context: Context) {
             profile = parseProfile(prefs[KEY_PROFILE]),
             accounts = sortAccounts(accounts.ifEmpty { listOf(defaultCashAccount()) }),
             transactions = parseTransactions(prefs[KEY_TRANSACTIONS]).sortedByDescending { it.timestampEpochMs },
+            emis = parseEmis(prefs[KEY_EMIS]),
+            bills = parseBills(prefs[KEY_BILLS]),
             hasCustomProfileChanges = prefs[KEY_PROFILE_MODIFIED] == "true"
         )
     }
@@ -110,6 +136,8 @@ class LocalStore(private val context: Context) {
             prefs.remove(KEY_PROFILE)
             prefs.remove(KEY_ACCOUNTS)
             prefs.remove(KEY_TRANSACTIONS)
+            prefs.remove(KEY_EMIS)
+            prefs.remove(KEY_BILLS)
             prefs.remove(KEY_PROFILE_MODIFIED)
         }
     }
@@ -138,6 +166,8 @@ class LocalStore(private val context: Context) {
         linkedPaymentModes: List<String>,
         creditLimit: Double? = null,
         dueDay: Int? = null,
+        statementDay: Int? = null,
+        emiAmount: Double? = null,
         counterparty: String? = null
     ): Result<String> = runCatching {
         val trimmed = name.trim()
@@ -146,6 +176,8 @@ class LocalStore(private val context: Context) {
         val cleanCounterparty = counterparty?.trim()?.takeIf { it.isNotEmpty() }?.take(60)
         val cleanLimit = creditLimit?.takeIf { it.isFinite() && it >= 0.0 && it <= 1_000_000_000.0 }
         val cleanDueDay = dueDay?.takeIf { it in 1..31 }
+        val cleanStatementDay = statementDay?.takeIf { it in 1..31 }
+        val cleanEmiAmount = emiAmount?.takeIf { it.isFinite() && it >= 0.0 && it <= 100_000_000.0 }
         val cleanBalance = if (initialBalance.isFinite()) initialBalance.coerceIn(-1_000_000_000.0, 1_000_000_000.0) else 0.0
         val id = newValidId("acc")
         context.finLedgerDataStore.edit { prefs ->
@@ -161,6 +193,8 @@ class LocalStore(private val context: Context) {
                     linkedPaymentModes = cleanedModes,
                     creditLimit = cleanLimit,
                     dueDay = cleanDueDay,
+                    statementDay = cleanStatementDay,
+                    emiAmount = cleanEmiAmount,
                     counterparty = cleanCounterparty
                 )
             )
@@ -176,6 +210,8 @@ class LocalStore(private val context: Context) {
         linkedPaymentModes: List<String>,
         creditLimit: Double? = null,
         dueDay: Int? = null,
+        statementDay: Int? = null,
+        emiAmount: Double? = null,
         counterparty: String? = null
     ): Result<Unit> = runCatching {
         val trimmed = name.trim()
@@ -184,6 +220,8 @@ class LocalStore(private val context: Context) {
         val cleanCounterparty = counterparty?.trim()?.takeIf { it.isNotEmpty() }?.take(60)
         val cleanLimit = creditLimit?.takeIf { it.isFinite() && it >= 0.0 && it <= 1_000_000_000.0 }
         val cleanDueDay = dueDay?.takeIf { it in 1..31 }
+        val cleanStatementDay = statementDay?.takeIf { it in 1..31 }
+        val cleanEmiAmount = emiAmount?.takeIf { it.isFinite() && it >= 0.0 && it <= 100_000_000.0 }
         context.finLedgerDataStore.edit { prefs ->
             val accounts = parseAccounts(prefs[KEY_ACCOUNTS]).map { acc ->
                 if (acc.id == accountId) acc.copy(
@@ -192,6 +230,8 @@ class LocalStore(private val context: Context) {
                     linkedPaymentModes = cleanedModes,
                     creditLimit = cleanLimit,
                     dueDay = cleanDueDay,
+                    statementDay = cleanStatementDay,
+                    emiAmount = cleanEmiAmount,
                     counterparty = cleanCounterparty
                 ) else acc
             }
@@ -522,6 +562,259 @@ class LocalStore(private val context: Context) {
         }
     }
 
+    suspend fun addEmi(
+        account: Account,
+        title: String,
+        totalAmount: Double,
+        monthlyInstallment: Double,
+        tenureMonths: Int,
+        paidMonths: Int,
+        billingDay: Int,
+        limitBlocked: Boolean,
+        interestRateAnnual: Double? = null,
+        processingFee: Double? = null,
+        startTimestampMs: Long = System.currentTimeMillis(),
+        note: String? = null
+    ): Result<String> = runCatching {
+        val cleanTitle = title.trim().take(60)
+        require(cleanTitle.isNotEmpty()) { "EMI title is required." }
+        require(totalAmount.isFinite() && totalAmount > 0.0 && totalAmount <= 100_000_000.0) { "Enter a valid principal amount." }
+        require(monthlyInstallment.isFinite() && monthlyInstallment > 0.0 && monthlyInstallment <= 100_000_000.0) { "Enter a valid monthly EMI." }
+        val safeTenure = tenureMonths.coerceIn(1, 360)
+        val safePaid = paidMonths.coerceIn(0, safeTenure)
+        val remainingPrincipal = if (safePaid >= safeTenure) 0.0 else {
+            ((totalAmount * (safeTenure - safePaid)) / safeTenure.toDouble()).coerceAtLeast(0.0)
+        }
+        val safeStatus = if (safePaid >= safeTenure) EmiStatus.CLOSED else EmiStatus.ACTIVE
+        val id = newValidId("emi")
+        context.finLedgerDataStore.edit { prefs ->
+            val emis = parseEmis(prefs[KEY_EMIS]).toMutableList()
+            emis.add(
+                CreditCardEmi(
+                    id = id,
+                    userId = "local",
+                    accountId = account.id,
+                    accountName = account.name.take(50),
+                    title = cleanTitle,
+                    totalAmount = totalAmount,
+                    monthlyInstallment = monthlyInstallment,
+                    interestRateAnnual = interestRateAnnual?.takeIf { it.isFinite() && it in 0.0..100.0 },
+                    processingFee = processingFee?.takeIf { it.isFinite() && it in 0.0..1_000_000.0 },
+                    tenureMonths = safeTenure,
+                    paidMonths = safePaid,
+                    remainingAmount = remainingPrincipal,
+                    billingDay = billingDay.coerceIn(1, 31),
+                    limitBlocked = limitBlocked,
+                    startTimestampMs = startTimestampMs.coerceAtLeast(1L),
+                    status = safeStatus.name,
+                    note = note?.trim()?.takeIf { it.isNotEmpty() }?.take(200)
+                )
+            )
+            prefs[KEY_EMIS] = encodeEmis(emis)
+        }
+        id
+    }
+
+    suspend fun postEmiInstallment(
+        emi: CreditCardEmi,
+        chargeAccount: Account,
+        amount: Double = emi.monthlyInstallment,
+        note: String? = null,
+        timestampEpochMs: Long = System.currentTimeMillis()
+    ): Result<Unit> = runCatching {
+        require(amount.isFinite() && amount > 0.0 && amount <= 100_000_000.0) { "Amount must be greater than 0." }
+        val nextPaid = (emi.paidMonths + 1).coerceAtMost(emi.tenureMonths)
+        val perMonthPrincipal = if (emi.tenureMonths > 0) emi.totalAmount / emi.tenureMonths else emi.remainingAmount
+        val nextRemaining = if (nextPaid >= emi.tenureMonths) 0.0 else (emi.remainingAmount - perMonthPrincipal).coerceAtLeast(0.0)
+        val nextStatus = if (nextPaid >= emi.tenureMonths) EmiStatus.CLOSED else EmiStatus.ACTIVE
+        val cleanNote = note?.trim()?.takeIf { it.isNotEmpty() }?.take(300)
+            ?: "${emi.title} (EMI $nextPaid/${emi.tenureMonths})".take(300)
+
+        context.finLedgerDataStore.edit { prefs ->
+            val accounts = parseAccounts(prefs[KEY_ACCOUNTS]).ifEmpty { listOf(defaultCashAccount()) }.map { acc ->
+                if (acc.id == chargeAccount.id) acc.copy(balance = acc.balance - amount) else acc
+            }
+            val txs = parseTransactions(prefs[KEY_TRANSACTIONS]).toMutableList()
+            txs.add(
+                TransactionRecord(
+                    id = newValidId("tx"),
+                    userId = "local",
+                    type = TransactionType.EXPENSE.name,
+                    amount = amount,
+                    category = "Credit Card EMI",
+                    accountId = chargeAccount.id,
+                    accountName = chargeAccount.name.take(50),
+                    note = cleanNote,
+                    tags = listOf("emi"),
+                    timestampEpochMs = timestampEpochMs.coerceAtLeast(1L)
+                )
+            )
+            val emis = parseEmis(prefs[KEY_EMIS]).map { item ->
+                if (item.id == emi.id) item.copy(
+                    paidMonths = nextPaid,
+                    remainingAmount = nextRemaining,
+                    status = nextStatus.name,
+                    lastPaidTimestampMs = timestampEpochMs.coerceAtLeast(1L)
+                ) else item
+            }
+            prefs[KEY_ACCOUNTS] = encodeAccounts(accounts)
+            prefs[KEY_TRANSACTIONS] = encodeTransactions(txs)
+            prefs[KEY_EMIS] = encodeEmis(emis)
+        }
+    }
+
+    suspend fun closeEmi(
+        emi: CreditCardEmi,
+        foreclosureAmount: Double? = null,
+        payFromAccount: Account? = null,
+        timestampEpochMs: Long = System.currentTimeMillis()
+    ): Result<Unit> = runCatching {
+        context.finLedgerDataStore.edit { prefs ->
+            if (foreclosureAmount != null && foreclosureAmount.isFinite() && foreclosureAmount > 0.0 && payFromAccount != null) {
+                val safeAmt = foreclosureAmount.coerceAtMost(100_000_000.0)
+                val accounts = parseAccounts(prefs[KEY_ACCOUNTS]).ifEmpty { listOf(defaultCashAccount()) }.map { acc ->
+                    if (acc.id == payFromAccount.id) acc.copy(balance = acc.balance - safeAmt) else acc
+                }
+                val txs = parseTransactions(prefs[KEY_TRANSACTIONS]).toMutableList()
+                txs.add(
+                    TransactionRecord(
+                        id = newValidId("tx"),
+                        userId = "local",
+                        type = TransactionType.EXPENSE.name,
+                        amount = safeAmt,
+                        category = "Credit Card EMI",
+                        accountId = payFromAccount.id,
+                        accountName = payFromAccount.name.take(50),
+                        note = "${emi.title} (EMI Foreclosure)".take(300),
+                        tags = listOf("emi", "foreclosure"),
+                        timestampEpochMs = timestampEpochMs.coerceAtLeast(1L)
+                    )
+                )
+                prefs[KEY_ACCOUNTS] = encodeAccounts(accounts)
+                prefs[KEY_TRANSACTIONS] = encodeTransactions(txs)
+            }
+            val emis = parseEmis(prefs[KEY_EMIS]).map { item ->
+                if (item.id == emi.id) item.copy(
+                    paidMonths = item.tenureMonths,
+                    remainingAmount = 0.0,
+                    status = EmiStatus.CLOSED.name,
+                    lastPaidTimestampMs = timestampEpochMs.coerceAtLeast(1L)
+                ) else item
+            }
+            prefs[KEY_EMIS] = encodeEmis(emis)
+        }
+    }
+
+    suspend fun deleteEmi(emiId: String): Result<Unit> = runCatching {
+        context.finLedgerDataStore.edit { prefs ->
+            val emis = parseEmis(prefs[KEY_EMIS]).filterNot { it.id == emiId }
+            prefs[KEY_EMIS] = encodeEmis(emis)
+        }
+    }
+
+    suspend fun addBill(
+        account: Account,
+        periodLabel: String,
+        statementDateMs: Long,
+        dueDateMs: Long,
+        totalDue: Double,
+        minimumDue: Double? = null,
+        paidAmount: Double = 0.0,
+        note: String? = null
+    ): Result<String> = runCatching {
+        val cleanLabel = periodLabel.trim().take(40)
+        require(cleanLabel.isNotEmpty()) { "Billing period label is required." }
+        require(totalDue.isFinite() && totalDue > 0.0 && totalDue <= 100_000_000.0) { "Total due must be greater than 0." }
+        val safePaid = paidAmount.takeIf { it.isFinite() && it >= 0.0 }?.coerceAtMost(100_000_000.0) ?: 0.0
+        val status = when {
+            safePaid >= totalDue - 0.01 -> BillStatus.PAID
+            safePaid > 0.0 -> BillStatus.PARTIAL
+            else -> BillStatus.UNPAID
+        }
+        val id = newValidId("bill")
+        context.finLedgerDataStore.edit { prefs ->
+            val bills = parseBills(prefs[KEY_BILLS]).toMutableList()
+            bills.add(
+                CreditCardBill(
+                    id = id,
+                    userId = "local",
+                    accountId = account.id,
+                    accountName = account.name.take(50),
+                    periodLabel = cleanLabel,
+                    statementDateMs = statementDateMs.coerceAtLeast(1L),
+                    dueDateMs = dueDateMs.coerceAtLeast(1L),
+                    totalDue = totalDue,
+                    minimumDue = minimumDue?.takeIf { it.isFinite() && it in 0.0..100_000_000.0 },
+                    paidAmount = safePaid,
+                    status = status.name,
+                    note = note?.trim()?.takeIf { it.isNotEmpty() }?.take(200)
+                )
+            )
+            prefs[KEY_BILLS] = encodeBills(bills)
+        }
+        id
+    }
+
+    suspend fun payBill(
+        bill: CreditCardBill,
+        creditCardAccount: Account,
+        fundingAccount: Account,
+        amount: Double,
+        note: String? = null,
+        timestampEpochMs: Long = System.currentTimeMillis()
+    ): Result<Unit> = runCatching {
+        require(amount.isFinite() && amount > 0.0 && amount <= 100_000_000.0) { "Payment amount must be greater than 0." }
+        require(fundingAccount.id != creditCardAccount.id) { "Choose a different account to pay from." }
+        val newPaid = (bill.paidAmount + amount).coerceAtMost(100_000_000.0)
+        val newStatus = when {
+            newPaid >= bill.totalDue - 0.01 -> BillStatus.PAID
+            newPaid > 0.0 -> BillStatus.PARTIAL
+            else -> BillStatus.UNPAID
+        }
+        val cleanNote = note?.trim()?.takeIf { it.isNotEmpty() }?.take(300)
+            ?: "${creditCardAccount.name} bill (${bill.periodLabel})".take(300)
+
+        context.finLedgerDataStore.edit { prefs ->
+            val accounts = parseAccounts(prefs[KEY_ACCOUNTS]).ifEmpty { listOf(defaultCashAccount()) }.map { acc ->
+                when (acc.id) {
+                    fundingAccount.id -> acc.copy(balance = acc.balance - amount)
+                    creditCardAccount.id -> acc.copy(balance = acc.balance + amount)
+                    else -> acc
+                }
+            }
+            val txs = parseTransactions(prefs[KEY_TRANSACTIONS]).toMutableList()
+            txs.add(
+                TransactionRecord(
+                    id = newValidId("tx"),
+                    userId = "local",
+                    type = TransactionType.TRANSFER.name,
+                    amount = amount,
+                    category = "Credit Card Bill",
+                    accountId = fundingAccount.id,
+                    accountName = fundingAccount.name.take(50),
+                    toAccountId = creditCardAccount.id,
+                    toAccountName = creditCardAccount.name.take(50),
+                    note = cleanNote,
+                    tags = listOf("cc-bill"),
+                    timestampEpochMs = timestampEpochMs.coerceAtLeast(1L)
+                )
+            )
+            val bills = parseBills(prefs[KEY_BILLS]).map { b ->
+                if (b.id == bill.id) b.copy(paidAmount = newPaid, status = newStatus.name) else b
+            }
+            prefs[KEY_ACCOUNTS] = encodeAccounts(accounts)
+            prefs[KEY_TRANSACTIONS] = encodeTransactions(txs)
+            prefs[KEY_BILLS] = encodeBills(bills)
+        }
+    }
+
+    suspend fun deleteBill(billId: String): Result<Unit> = runCatching {
+        context.finLedgerDataStore.edit { prefs ->
+            val bills = parseBills(prefs[KEY_BILLS]).filterNot { it.id == billId }
+            prefs[KEY_BILLS] = encodeBills(bills)
+        }
+    }
+
     private fun encodeProfile(p: UserProfile): String = JSONObject().apply {
         put("currencySymbol", p.currencySymbol)
         put("showBalance", p.showBalance)
@@ -557,6 +850,8 @@ class LocalStore(private val context: Context) {
                 put("linkedPaymentModes", JSONArray(acc.linkedPaymentModes))
                 acc.creditLimit?.takeIf { it.isFinite() }?.let { put("creditLimit", it) }
                 acc.dueDay?.let { put("dueDay", it) }
+                acc.statementDay?.let { put("statementDay", it) }
+                acc.emiAmount?.takeIf { it.isFinite() }?.let { put("emiAmount", it) }
                 acc.counterparty?.takeIf { it.isNotBlank() }?.let { put("counterparty", it) }
             })
         }
@@ -585,6 +880,9 @@ class LocalStore(private val context: Context) {
                         val limit = if (obj.has("creditLimit") && !obj.isNull("creditLimit")) {
                             obj.optDouble("creditLimit").takeIf { it.isFinite() && it >= 0.0 }
                         } else null
+                        val emiAmt = if (obj.has("emiAmount") && !obj.isNull("emiAmount")) {
+                            obj.optDouble("emiAmount").takeIf { it.isFinite() && it >= 0.0 }
+                        } else null
                         add(
                             Account(
                                 id = obj.getString("id"),
@@ -596,11 +894,148 @@ class LocalStore(private val context: Context) {
                                 linkedPaymentModes = modes,
                                 creditLimit = limit,
                                 dueDay = if (obj.has("dueDay") && !obj.isNull("dueDay")) obj.optInt("dueDay").takeIf { it in 1..31 } else null,
+                                statementDay = if (obj.has("statementDay") && !obj.isNull("statementDay")) obj.optInt("statementDay").takeIf { it in 1..31 } else null,
+                                emiAmount = emiAmt,
                                 counterparty = obj.optString("counterparty", "").takeIf { it.isNotBlank() }
                             )
                         )
                     } catch (_: Exception) {
                         // Skip malformed account record instead of losing entire list
+                    }
+                }
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    private fun encodeEmis(list: List<CreditCardEmi>): String {
+        val arr = JSONArray()
+        list.forEach { e ->
+            arr.put(JSONObject().apply {
+                put("id", e.id)
+                put("accountId", e.accountId)
+                put("accountName", e.accountName)
+                put("title", e.title)
+                put("totalAmount", e.totalAmount)
+                put("monthlyInstallment", e.monthlyInstallment)
+                e.interestRateAnnual?.takeIf { it.isFinite() }?.let { put("interestRateAnnual", it) }
+                e.processingFee?.takeIf { it.isFinite() }?.let { put("processingFee", it) }
+                put("tenureMonths", e.tenureMonths)
+                put("paidMonths", e.paidMonths)
+                put("remainingAmount", e.remainingAmount)
+                put("billingDay", e.billingDay)
+                put("limitBlocked", e.limitBlocked)
+                put("startTimestampMs", e.startTimestampMs)
+                put("status", e.status)
+                e.lastPaidTimestampMs?.let { put("lastPaidTimestampMs", it) }
+                e.note?.takeIf { it.isNotBlank() }?.let { put("note", it) }
+            })
+        }
+        return arr.toString()
+    }
+
+    private fun parseEmis(raw: String?): List<CreditCardEmi> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return try {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    try {
+                        val obj = arr.getJSONObject(i)
+                        val total = obj.optDouble("totalAmount", 0.0).takeIf { it.isFinite() && it > 0.0 } ?: continue
+                        val monthly = obj.optDouble("monthlyInstallment", 0.0).takeIf { it.isFinite() && it > 0.0 } ?: continue
+                        val tenure = obj.optInt("tenureMonths", 1).coerceIn(1, 360)
+                        val paid = obj.optInt("paidMonths", 0).coerceIn(0, tenure)
+                        val rem = obj.optDouble("remainingAmount", 0.0).takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
+                        add(
+                            CreditCardEmi(
+                                id = obj.getString("id"),
+                                userId = "local",
+                                accountId = obj.getString("accountId"),
+                                accountName = obj.optString("accountName", "Credit Card"),
+                                title = obj.optString("title", "EMI Plan"),
+                                totalAmount = total,
+                                monthlyInstallment = monthly,
+                                interestRateAnnual = if (obj.has("interestRateAnnual") && !obj.isNull("interestRateAnnual")) {
+                                    obj.optDouble("interestRateAnnual").takeIf { it.isFinite() && it >= 0.0 }
+                                } else null,
+                                processingFee = if (obj.has("processingFee") && !obj.isNull("processingFee")) {
+                                    obj.optDouble("processingFee").takeIf { it.isFinite() && it >= 0.0 }
+                                } else null,
+                                tenureMonths = tenure,
+                                paidMonths = paid,
+                                remainingAmount = rem,
+                                billingDay = obj.optInt("billingDay", 1).coerceIn(1, 31),
+                                limitBlocked = obj.optBoolean("limitBlocked", true),
+                                startTimestampMs = obj.optLong("startTimestampMs", System.currentTimeMillis()).coerceAtLeast(1L),
+                                status = obj.optString("status", EmiStatus.ACTIVE.name),
+                                lastPaidTimestampMs = if (obj.has("lastPaidTimestampMs") && !obj.isNull("lastPaidTimestampMs")) {
+                                    obj.optLong("lastPaidTimestampMs").takeIf { it > 0L }
+                                } else null,
+                                note = obj.optString("note", "").takeIf { it.isNotBlank() }
+                            )
+                        )
+                    } catch (_: Exception) {
+                        // Skip malformed EMI entry
+                    }
+                }
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    private fun encodeBills(list: List<CreditCardBill>): String {
+        val arr = JSONArray()
+        list.forEach { b ->
+            arr.put(JSONObject().apply {
+                put("id", b.id)
+                put("accountId", b.accountId)
+                put("accountName", b.accountName)
+                put("periodLabel", b.periodLabel)
+                put("statementDateMs", b.statementDateMs)
+                put("dueDateMs", b.dueDateMs)
+                put("totalDue", b.totalDue)
+                b.minimumDue?.takeIf { it.isFinite() }?.let { put("minimumDue", it) }
+                put("paidAmount", b.paidAmount)
+                put("status", b.status)
+                b.note?.takeIf { it.isNotBlank() }?.let { put("note", it) }
+            })
+        }
+        return arr.toString()
+    }
+
+    private fun parseBills(raw: String?): List<CreditCardBill> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return try {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    try {
+                        val obj = arr.getJSONObject(i)
+                        val total = obj.optDouble("totalDue", 0.0).takeIf { it.isFinite() && it > 0.0 } ?: continue
+                        val paid = obj.optDouble("paidAmount", 0.0).takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
+                        add(
+                            CreditCardBill(
+                                id = obj.getString("id"),
+                                userId = "local",
+                                accountId = obj.getString("accountId"),
+                                accountName = obj.optString("accountName", "Credit Card"),
+                                periodLabel = obj.optString("periodLabel", "Statement"),
+                                statementDateMs = obj.optLong("statementDateMs", System.currentTimeMillis()).coerceAtLeast(1L),
+                                dueDateMs = obj.optLong("dueDateMs", System.currentTimeMillis()).coerceAtLeast(1L),
+                                totalDue = total,
+                                minimumDue = if (obj.has("minimumDue") && !obj.isNull("minimumDue")) {
+                                    obj.optDouble("minimumDue").takeIf { it.isFinite() && it >= 0.0 }
+                                } else null,
+                                paidAmount = paid,
+                                status = obj.optString("status", BillStatus.UNPAID.name),
+                                note = obj.optString("note", "").takeIf { it.isNotBlank() }
+                            )
+                        )
+                    } catch (_: Exception) {
+                        // Skip malformed bill entry
                     }
                 }
             }

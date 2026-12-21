@@ -166,6 +166,8 @@ private fun FinLedgerAppShell(
     val profileState by vm.profileState.collectAsStateWithLifecycle()
     val accountsState by vm.accountsState.collectAsStateWithLifecycle()
     val transactionsState by vm.transactionsState.collectAsStateWithLifecycle()
+    val emisState by vm.emisState.collectAsStateWithLifecycle()
+    val billsState by vm.billsState.collectAsStateWithLifecycle()
     val aiParseState by vm.aiParseState.collectAsStateWithLifecycle()
     val chatMessages by vm.chatMessages.collectAsStateWithLifecycle()
     val isChatStreaming by vm.isChatStreaming.collectAsStateWithLifecycle()
@@ -177,6 +179,8 @@ private fun FinLedgerAppShell(
     val profile = (profileState as? UiState.Success)?.data
     val accounts = (accountsState as? UiState.Success)?.data.orEmpty()
     val transactions = (transactionsState as? UiState.Success)?.data.orEmpty()
+    val emis = (emisState as? UiState.Success)?.data.orEmpty()
+    val bills = (billsState as? UiState.Success)?.data.orEmpty()
     val currencySymbol = profile?.currencySymbol ?: "₹"
     val showBalance = profile?.showBalance ?: true
 
@@ -260,9 +264,13 @@ private fun FinLedgerAppShell(
                 } else {
                     AccountDetailScreen(
                         account = account,
+                        allAccounts = accounts,
                         transactions = transactions,
+                        emis = emis,
+                        bills = bills,
                         currencySymbol = currencySymbol,
                         showBalance = showBalance,
+                        isSaving = isSaving,
                         onBack = { overlay = OverlayRoute.None },
                         onAddTransactionClick = {
                             overlay = OverlayRoute.AddTransaction(
@@ -287,7 +295,48 @@ private fun FinLedgerAppShell(
                                 returnToAccountId = account.id
                             )
                         },
-                        onDeleteTransaction = { vm.deleteTransaction(it) }
+                        onDeleteTransaction = { vm.deleteTransaction(it) },
+                        onQuickTransfer = { src, dst, amt, cat, note, onDone ->
+                            vm.addTransaction(
+                                type = TransactionType.TRANSFER,
+                                amount = amt,
+                                category = cat,
+                                sourceAccount = src,
+                                destinationAccount = dst,
+                                note = note,
+                                onSuccess = onDone
+                            )
+                        },
+                        onAddEmi = { title, total, monthly, tenure, paid, billDay, limitBlocked, rate, fee, note, onDone ->
+                            vm.addEmi(
+                                account = account,
+                                title = title,
+                                totalAmount = total,
+                                monthlyInstallment = monthly,
+                                tenureMonths = tenure,
+                                paidMonths = paid,
+                                billingDay = billDay,
+                                limitBlocked = limitBlocked,
+                                interestRateAnnual = rate,
+                                processingFee = fee,
+                                note = note,
+                                onSuccess = onDone
+                            )
+                        },
+                        onPostEmi = { emi, chargeAcc, amt, note, onDone ->
+                            vm.postEmiInstallment(emi, chargeAcc, amt, note, onSuccess = onDone)
+                        },
+                        onCloseEmi = { emi, foreclosureAmt, payFrom ->
+                            vm.closeEmi(emi, foreclosureAmt, payFrom)
+                        },
+                        onDeleteEmi = { vm.deleteEmi(it) },
+                        onAddBill = { period, stmtMs, dueMs, totalDue, minDue, paid, note, onDone ->
+                            vm.addBill(account, period, stmtMs, dueMs, totalDue, minDue, paid, note, onSuccess = onDone)
+                        },
+                        onPayBill = { bill, fundingAcc, amt, note, onDone ->
+                            vm.payBill(bill, account, fundingAcc, amt, note, onSuccess = onDone)
+                        },
+                        onDeleteBill = { vm.deleteBill(it) }
                     )
                 }
             }
@@ -299,7 +348,7 @@ private fun FinLedgerAppShell(
                     transactionCount = transactions.size,
                     accountCount = accounts.size,
                     onSendMessage = { question ->
-                        vm.sendChatMessage(question, accounts, transactions, profile, currencySymbol)
+                        vm.sendChatMessage(question, accounts, transactions, profile, currencySymbol, emis, bills)
                     },
                     onClearChat = { vm.clearChat() },
                     onBack = { overlay = OverlayRoute.None }
@@ -389,6 +438,9 @@ private fun FinLedgerAppShell(
                             localTxCount = transactions.size,
                             profile = profile,
                             accounts = accounts,
+                            emis = emis,
+                            bills = bills,
+                            transactions = transactions,
                             onSignInSuccess = onAuthChanged,
                             onAddAccountClick = { showAddAccountSheet = true },
                             onImportPaytmClick = {
@@ -436,7 +488,7 @@ private fun FinLedgerAppShell(
                     showAddAccountSheet = false
                     editingAccount = null
                 },
-                onSave = { name, type, balance, modes, creditLimit, dueDay, counterparty ->
+                onSave = { name, type, balance, modes, creditLimit, dueDay, statementDay, emiAmount, counterparty ->
                     if (activeEdit != null) {
                         vm.updateAccount(
                             accountId = activeEdit.id,
@@ -445,6 +497,8 @@ private fun FinLedgerAppShell(
                             linkedPaymentModes = modes,
                             creditLimit = creditLimit,
                             dueDay = dueDay,
+                            statementDay = statementDay,
+                            emiAmount = emiAmount,
                             counterparty = counterparty,
                             onSuccess = {
                                 showAddAccountSheet = false
@@ -459,6 +513,8 @@ private fun FinLedgerAppShell(
                             linkedPaymentModes = modes,
                             creditLimit = creditLimit,
                             dueDay = dueDay,
+                            statementDay = statementDay,
+                            emiAmount = emiAmount,
                             counterparty = counterparty,
                             onSuccess = {
                                 showAddAccountSheet = false

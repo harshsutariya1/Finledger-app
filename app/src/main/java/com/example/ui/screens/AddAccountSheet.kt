@@ -93,6 +93,8 @@ fun AddAccountSheet(
         linkedModes: List<String>,
         creditLimit: Double?,
         dueDay: Int?,
+        statementDay: Int?,
+        emiAmount: Double?,
         counterparty: String?
     ) -> Unit
 ) {
@@ -134,6 +136,16 @@ fun AddAccountSheet(
     var dueDayText by remember(editingAccount?.id) {
         mutableStateOf(editingAccount?.dueDay?.toString().orEmpty())
     }
+    var statementDayText by remember(editingAccount?.id) {
+        mutableStateOf(editingAccount?.statementDay?.toString().orEmpty())
+    }
+    var emiAmountText by remember(editingAccount?.id) {
+        mutableStateOf(
+            editingAccount?.emiAmount?.let { amt ->
+                if (amt % 1.0 == 0.0) amt.toLong().toString() else amt.toString()
+            }.orEmpty()
+        )
+    }
     var counterpartyText by remember(editingAccount?.id) {
         mutableStateOf(editingAccount?.counterparty.orEmpty())
     }
@@ -165,6 +177,8 @@ fun AddAccountSheet(
     }
 
     val showLimitField = selectedType == AccountType.CREDIT_CARD || selectedType == AccountType.LOAN
+    val showStatementDayField = selectedType == AccountType.CREDIT_CARD
+    val showEmiAmountField = selectedType == AccountType.LOAN
     val showDueDayField = selectedType == AccountType.CREDIT_CARD || selectedType == AccountType.LOAN || selectedType == AccountType.BORROWED
     val showCounterpartyField = selectedType == AccountType.LOAN || selectedType == AccountType.BORROWED || selectedType == AccountType.LENT
 
@@ -405,6 +419,45 @@ fun AddAccountSheet(
                             )
                         }
                     }
+                    if (showStatementDayField || showEmiAmountField) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            if (showStatementDayField) {
+                                OutlinedTextField(
+                                    value = statementDayText,
+                                    onValueChange = { input ->
+                                        if (input.isEmpty() || (input.all { it.isDigit() } && input.length <= 2)) {
+                                            statementDayText = input
+                                            validationError = null
+                                        }
+                                    },
+                                    label = { Text("Statement day (1–31)") },
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                    colors = sheetFieldColors(),
+                                    modifier = Modifier.weight(1f).testTag("add_account_statement_day")
+                                )
+                            }
+                            if (showEmiAmountField) {
+                                OutlinedTextField(
+                                    value = emiAmountText,
+                                    onValueChange = { input ->
+                                        if (input.matches(Regex("^\\d*\\.?\\d{0,2}$"))) {
+                                            emiAmountText = input
+                                            validationError = null
+                                        }
+                                    },
+                                    label = { Text("Monthly EMI ($currencySymbol)") },
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                    colors = sheetFieldColors(),
+                                    modifier = Modifier.weight(1f).testTag("add_account_emi_amount")
+                                )
+                            }
+                        }
+                    }
                 }
             }
 
@@ -553,7 +606,21 @@ fun AddAccountSheet(
                             }
                             parsedLimit.takeIf { it > 0.0 }
                         } else null
+                        val rawStmt = statementDayText.toIntOrNull()
+                        if (showStatementDayField && statementDayText.isNotBlank() && (rawStmt == null || rawStmt !in 1..31)) {
+                            validationError = "Statement day must be between 1 and 31."
+                            return@Button
+                        }
+                        val parsedEmi = if (showEmiAmountField && emiAmountText.isNotBlank()) {
+                            val v = emiAmountText.toDoubleOrNull()
+                            if (v == null || !v.isFinite() || v < 0.0 || v > 100_000_000.0) {
+                                validationError = "Monthly EMI must be between 0 and 100,000,000."
+                                return@Button
+                            }
+                            v.takeIf { it > 0.0 }
+                        } else null
                         val due = if (showDueDayField) rawDue else null
+                        val stmt = if (showStatementDayField) rawStmt else null
                         val cp = if (showCounterpartyField) counterpartyText.trim().takeIf { it.isNotEmpty() } else null
 
                         onSave(
@@ -563,6 +630,8 @@ fun AddAccountSheet(
                             linkedModes.toList(),
                             limit,
                             due,
+                            stmt,
+                            parsedEmi,
                             cp
                         )
                     },

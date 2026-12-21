@@ -47,6 +47,27 @@ enum class AdjustmentDirection {
     }
 }
 
+enum class EmiStatus(val label: String) {
+    ACTIVE("Active"),
+    CLOSED("Closed");
+
+    companion object {
+        fun fromRaw(raw: String?): EmiStatus =
+            entries.firstOrNull { it.name == raw } ?: ACTIVE
+    }
+}
+
+enum class BillStatus(val label: String) {
+    UNPAID("Unpaid"),
+    PARTIAL("Partial"),
+    PAID("Paid");
+
+    companion object {
+        fun fromRaw(raw: String?): BillStatus =
+            entries.firstOrNull { it.name == raw } ?: UNPAID
+    }
+}
+
 @Keep
 @IgnoreExtraProperties
 data class UserProfile(
@@ -71,11 +92,63 @@ data class Account(
     val linkedPaymentModes: List<String> = emptyList(),
     val creditLimit: Double? = null,
     val dueDay: Int? = null,
+    val statementDay: Int? = null,
+    val emiAmount: Double? = null,
     val counterparty: String? = null,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
     val accountType: AccountType get() = AccountType.fromRaw(type)
+}
+
+@Keep
+@IgnoreExtraProperties
+data class CreditCardEmi(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val accountId: String = "",
+    val accountName: String = "",
+    val title: String = "",
+    val totalAmount: Double = 0.0,
+    val monthlyInstallment: Double = 0.0,
+    val interestRateAnnual: Double? = null,
+    val processingFee: Double? = null,
+    val tenureMonths: Int = 1,
+    val paidMonths: Int = 0,
+    val remainingAmount: Double = 0.0,
+    val billingDay: Int = 1,
+    val limitBlocked: Boolean = true,
+    val startTimestampMs: Long = 0L,
+    val status: String = EmiStatus.ACTIVE.name,
+    val lastPaidTimestampMs: Long? = null,
+    val note: String? = null,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    val emiStatus: EmiStatus get() = EmiStatus.fromRaw(status)
+    val remainingMonths: Int get() = (tenureMonths - paidMonths).coerceAtLeast(0)
+}
+
+@Keep
+@IgnoreExtraProperties
+data class CreditCardBill(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val accountId: String = "",
+    val accountName: String = "",
+    val periodLabel: String = "",
+    val statementDateMs: Long = 0L,
+    val dueDateMs: Long = 0L,
+    val totalDue: Double = 0.0,
+    val minimumDue: Double? = null,
+    val paidAmount: Double = 0.0,
+    val status: String = BillStatus.UNPAID.name,
+    val note: String? = null,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    val billStatus: BillStatus get() = BillStatus.fromRaw(status)
+    val remainingDue: Double get() = (totalDue - paidAmount).coerceAtLeast(0.0)
 }
 
 @Keep
@@ -117,6 +190,8 @@ val EXPENSE_CATEGORIES = listOf(
     "Bills & Utilities",
     "Rent",
     "Loan EMI",
+    "Credit Card EMI",
+    "Card Fees & Interest",
     "Recharge",
     "Entertainment",
     "Health",

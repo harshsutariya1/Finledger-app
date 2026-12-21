@@ -73,6 +73,14 @@
           "type": "integer",
           "description": "Optional monthly due day (1-31) for credit cards, loans, or borrowed accounts."
         },
+        "statementDay": {
+          "type": "integer",
+          "description": "Optional monthly billing cycle statement day (1-31) for credit cards."
+        },
+        "emiAmount": {
+          "type": "number",
+          "description": "Optional monthly EMI installment amount for loan accounts."
+        },
         "counterparty": {
           "type": "string",
           "description": "Optional lender, bank, or person name for loans, borrowing, or lending."
@@ -89,6 +97,156 @@
         }
       },
       "required": ["userId", "name", "type", "balance", "initialBalance", "linkedPaymentModes", "createdAt", "updatedAt"]
+    },
+    "CreditCardEmi": {
+      "title": "CreditCardEmi",
+      "description": "An active or closed installment (EMI) plan linked to a credit card account.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID."
+        },
+        "accountId": {
+          "type": "string",
+          "description": "Parent credit card account document ID."
+        },
+        "accountName": {
+          "type": "string",
+          "description": "Denormalized credit card name."
+        },
+        "title": {
+          "type": "string",
+          "description": "Short label describing the EMI purchase."
+        },
+        "totalAmount": {
+          "type": "number",
+          "description": "Original principal amount of the EMI."
+        },
+        "monthlyInstallment": {
+          "type": "number",
+          "description": "Monthly EMI amount payable."
+        },
+        "interestRateAnnual": {
+          "type": "number",
+          "description": "Optional annual interest rate percentage (0-100)."
+        },
+        "processingFee": {
+          "type": "number",
+          "description": "Optional one-time processing fee."
+        },
+        "tenureMonths": {
+          "type": "integer",
+          "description": "Total number of monthly installments (1-360)."
+        },
+        "paidMonths": {
+          "type": "integer",
+          "description": "Number of installments already paid or posted."
+        },
+        "remainingAmount": {
+          "type": "number",
+          "description": "Remaining principal balance for this EMI plan."
+        },
+        "billingDay": {
+          "type": "integer",
+          "description": "Day of month (1-31) when the installment is billed."
+        },
+        "limitBlocked": {
+          "type": "boolean",
+          "description": "Whether remainingAmount counts against available credit limit."
+        },
+        "startTimestampMs": {
+          "type": "integer",
+          "description": "Start date of the EMI in epoch milliseconds."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["ACTIVE", "CLOSED"],
+          "description": "Current EMI plan status."
+        },
+        "lastPaidTimestampMs": {
+          "type": "integer",
+          "description": "Optional timestamp of the most recently paid installment."
+        },
+        "note": {
+          "type": "string",
+          "description": "Optional note or reference."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": ["userId", "accountId", "accountName", "title", "totalAmount", "monthlyInstallment", "tenureMonths", "paidMonths", "remainingAmount", "billingDay", "limitBlocked", "startTimestampMs", "status", "createdAt", "updatedAt"]
+    },
+    "CreditCardBill": {
+      "title": "CreditCardBill",
+      "description": "A monthly credit card statement bill with due date, minimum due, and payment progress.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID."
+        },
+        "accountId": {
+          "type": "string",
+          "description": "Parent credit card account document ID."
+        },
+        "accountName": {
+          "type": "string",
+          "description": "Denormalized credit card name."
+        },
+        "periodLabel": {
+          "type": "string",
+          "description": "Billing cycle label such as Dec 2026."
+        },
+        "statementDateMs": {
+          "type": "integer",
+          "description": "Statement generation date in epoch milliseconds."
+        },
+        "dueDateMs": {
+          "type": "integer",
+          "description": "Payment due date in epoch milliseconds."
+        },
+        "totalDue": {
+          "type": "number",
+          "description": "Total billed amount due."
+        },
+        "minimumDue": {
+          "type": "number",
+          "description": "Optional minimum amount due."
+        },
+        "paidAmount": {
+          "type": "number",
+          "description": "Amount already paid against this statement bill."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["UNPAID", "PARTIAL", "PAID"],
+          "description": "Payment status of the bill."
+        },
+        "note": {
+          "type": "string",
+          "description": "Optional note."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": ["userId", "accountId", "accountName", "periodLabel", "statementDateMs", "dueDateMs", "totalDue", "paidAmount", "status", "createdAt", "updatedAt"]
     },
     "Transaction": {
       "title": "Transaction",
@@ -174,7 +332,15 @@
     },
     "/users/{userId}/accounts/{accountId}": {
       "schema": { "$ref": "#/entities/Account" },
-      "description": "Per-user bank accounts, wallets, credit cards, and cash."
+      "description": "Per-user bank accounts, wallets, credit cards, loans, borrowed, lent, and cash."
+    },
+    "/users/{userId}/emis/{emiId}": {
+      "schema": { "$ref": "#/entities/CreditCardEmi" },
+      "description": "Per-user credit card EMI installment plans."
+    },
+    "/users/{userId}/bills/{billId}": {
+      "schema": { "$ref": "#/entities/CreditCardBill" },
+      "description": "Per-user credit card statement bills."
     },
     "/users/{userId}/transactions/{transactionId}": {
       "schema": { "$ref": "#/entities/Transaction" },

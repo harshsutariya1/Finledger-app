@@ -48,7 +48,43 @@ service cloud.firestore {
              (data.linkedPaymentModes.size() == 0 || data.linkedPaymentModes[0] is string) &&
              (!('creditLimit' in data) || (data.creditLimit is number && data.creditLimit >= 0 && data.creditLimit <= 1000000000)) &&
              (!('dueDay' in data) || (data.dueDay is int && data.dueDay >= 1 && data.dueDay <= 31)) &&
+             (!('statementDay' in data) || (data.statementDay is int && data.statementDay >= 1 && data.statementDay <= 31)) &&
+             (!('emiAmount' in data) || (data.emiAmount is number && data.emiAmount >= 0 && data.emiAmount <= 100000000)) &&
              (!('counterparty' in data) || (data.counterparty is string && data.counterparty.size() <= 60));
+    }
+
+    function isValidEmi(data) {
+      return data.userId is string && data.userId == request.auth.uid &&
+             data.accountId is string && isValidId(data.accountId) &&
+             data.accountName is string && data.accountName.size() >= 1 && data.accountName.size() <= 50 &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 60 &&
+             data.totalAmount is number && data.totalAmount > 0 && data.totalAmount <= 100000000 &&
+             data.monthlyInstallment is number && data.monthlyInstallment > 0 && data.monthlyInstallment <= 100000000 &&
+             (!('interestRateAnnual' in data) || (data.interestRateAnnual is number && data.interestRateAnnual >= 0 && data.interestRateAnnual <= 100)) &&
+             (!('processingFee' in data) || (data.processingFee is number && data.processingFee >= 0 && data.processingFee <= 1000000)) &&
+             data.tenureMonths is int && data.tenureMonths >= 1 && data.tenureMonths <= 360 &&
+             data.paidMonths is int && data.paidMonths >= 0 && data.paidMonths <= data.tenureMonths &&
+             data.remainingAmount is number && data.remainingAmount >= 0 && data.remainingAmount <= 100000000 &&
+             data.billingDay is int && data.billingDay >= 1 && data.billingDay <= 31 &&
+             data.limitBlocked is bool &&
+             data.startTimestampMs is int && data.startTimestampMs > 0 &&
+             data.status is string && data.status in ['ACTIVE', 'CLOSED'] &&
+             (!('lastPaidTimestampMs' in data) || (data.lastPaidTimestampMs is int && data.lastPaidTimestampMs > 0)) &&
+             (!('note' in data) || (data.note is string && data.note.size() <= 200));
+    }
+
+    function isValidBill(data) {
+      return data.userId is string && data.userId == request.auth.uid &&
+             data.accountId is string && isValidId(data.accountId) &&
+             data.accountName is string && data.accountName.size() >= 1 && data.accountName.size() <= 50 &&
+             data.periodLabel is string && data.periodLabel.size() >= 1 && data.periodLabel.size() <= 40 &&
+             data.statementDateMs is int && data.statementDateMs > 0 &&
+             data.dueDateMs is int && data.dueDateMs > 0 &&
+             data.totalDue is number && data.totalDue > 0 && data.totalDue <= 100000000 &&
+             (!('minimumDue' in data) || (data.minimumDue is number && data.minimumDue >= 0 && data.minimumDue <= 100000000)) &&
+             data.paidAmount is number && data.paidAmount >= 0 && data.paidAmount <= 100000000 &&
+             data.status is string && data.status in ['UNPAID', 'PARTIAL', 'PAID'] &&
+             (!('note' in data) || (data.note is string && data.note.size() <= 200));
     }
 
     function isValidTransaction(data) {
@@ -98,7 +134,7 @@ service cloud.firestore {
         allow create: if isOwner(userId) &&
                          isValidId(accountId) &&
                          incoming().keys().hasAll(['userId', 'name', 'type', 'balance', 'initialBalance', 'linkedPaymentModes', 'createdAt', 'updatedAt']) &&
-                         incoming().keys().hasOnly(['userId', 'name', 'type', 'balance', 'initialBalance', 'linkedPaymentModes', 'creditLimit', 'dueDay', 'counterparty', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'name', 'type', 'balance', 'initialBalance', 'linkedPaymentModes', 'creditLimit', 'dueDay', 'statementDay', 'emiAmount', 'counterparty', 'createdAt', 'updatedAt']) &&
                          isValidServerTimestamp(incoming().createdAt) &&
                          isValidServerTimestamp(incoming().updatedAt) &&
                          isValidAccount(incoming());
@@ -109,9 +145,59 @@ service cloud.firestore {
                          incoming().userId == existing().userId &&
                          incoming().createdAt == existing().createdAt &&
                          isValidServerTimestamp(incoming().updatedAt) &&
-                         incoming().diff(existing()).affectedKeys().hasOnly(['name', 'type', 'balance', 'linkedPaymentModes', 'creditLimit', 'dueDay', 'counterparty', 'updatedAt']);
+                         incoming().diff(existing()).affectedKeys().hasOnly(['name', 'type', 'balance', 'linkedPaymentModes', 'creditLimit', 'dueDay', 'statementDay', 'emiAmount', 'counterparty', 'updatedAt']);
 
         allow delete: if isOwner(userId) && isValidId(accountId);
+      }
+
+      match /emis/{emiId} {
+        allow get: if isOwner(userId) && isValidId(emiId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(emiId) &&
+                         incoming().keys().hasAll(['userId', 'accountId', 'accountName', 'title', 'totalAmount', 'monthlyInstallment', 'tenureMonths', 'paidMonths', 'remainingAmount', 'billingDay', 'limitBlocked', 'startTimestampMs', 'status', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'accountId', 'accountName', 'title', 'totalAmount', 'monthlyInstallment', 'interestRateAnnual', 'processingFee', 'tenureMonths', 'paidMonths', 'remainingAmount', 'billingDay', 'limitBlocked', 'startTimestampMs', 'status', 'lastPaidTimestampMs', 'note', 'createdAt', 'updatedAt']) &&
+                         isValidServerTimestamp(incoming().createdAt) &&
+                         isValidServerTimestamp(incoming().updatedAt) &&
+                         isValidEmi(incoming()) &&
+                         exists(/databases/$(database)/documents/users/$(userId)/accounts/$(incoming().accountId));
+
+        allow update: if isOwner(userId) &&
+                         isValidId(emiId) &&
+                         isValidEmi(incoming()) &&
+                         incoming().userId == existing().userId &&
+                         incoming().accountId == existing().accountId &&
+                         incoming().createdAt == existing().createdAt &&
+                         isValidServerTimestamp(incoming().updatedAt) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['accountName', 'title', 'monthlyInstallment', 'interestRateAnnual', 'processingFee', 'tenureMonths', 'paidMonths', 'remainingAmount', 'billingDay', 'limitBlocked', 'status', 'lastPaidTimestampMs', 'note', 'updatedAt']);
+
+        allow delete: if isOwner(userId) && isValidId(emiId);
+      }
+
+      match /bills/{billId} {
+        allow get: if isOwner(userId) && isValidId(billId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(billId) &&
+                         incoming().keys().hasAll(['userId', 'accountId', 'accountName', 'periodLabel', 'statementDateMs', 'dueDateMs', 'totalDue', 'paidAmount', 'status', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'accountId', 'accountName', 'periodLabel', 'statementDateMs', 'dueDateMs', 'totalDue', 'minimumDue', 'paidAmount', 'status', 'note', 'createdAt', 'updatedAt']) &&
+                         isValidServerTimestamp(incoming().createdAt) &&
+                         isValidServerTimestamp(incoming().updatedAt) &&
+                         isValidBill(incoming()) &&
+                         exists(/databases/$(database)/documents/users/$(userId)/accounts/$(incoming().accountId));
+
+        allow update: if isOwner(userId) &&
+                         isValidId(billId) &&
+                         isValidBill(incoming()) &&
+                         incoming().userId == existing().userId &&
+                         incoming().accountId == existing().accountId &&
+                         incoming().createdAt == existing().createdAt &&
+                         isValidServerTimestamp(incoming().updatedAt) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['accountName', 'periodLabel', 'statementDateMs', 'dueDateMs', 'totalDue', 'minimumDue', 'paidAmount', 'status', 'note', 'updatedAt']);
+
+        allow delete: if isOwner(userId) && isValidId(billId);
       }
 
       match /transactions/{transactionId} {

@@ -9,6 +9,8 @@ import com.example.data.AccountType
 import com.example.data.AiFinanceAssistant
 import com.example.data.AiTransactionParser
 import com.example.data.ChatMessage
+import com.example.data.CreditCardBill
+import com.example.data.CreditCardEmi
 import com.example.data.FinLedgerRepository
 import com.example.data.LocalStore
 import com.example.data.ParsedTransactionDraft
@@ -123,6 +125,48 @@ class FinLedgerViewModel(
             initialValue = UiState.Loading
         )
 
+    val emisState: StateFlow<UiState<List<CreditCardEmi>>> = (
+        if (isSignedIn && repository != null) {
+            repository.observeEmis()
+        } else {
+            localStore.emisFlow
+        }
+    )
+        .map<List<CreditCardEmi>, UiState<List<CreditCardEmi>>> { UiState.Success(it) }
+        .catch { error ->
+            val fsErr = generateSequence(error) { it.cause }
+                .filterIsInstance<FirebaseFirestoreException>()
+                .firstOrNull()
+            if (fsErr == null && error is CancellationException) throw error
+            emit(UiState.Error((fsErr ?: error).message ?: "Failed to load EMIs"))
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000L),
+            initialValue = UiState.Loading
+        )
+
+    val billsState: StateFlow<UiState<List<CreditCardBill>>> = (
+        if (isSignedIn && repository != null) {
+            repository.observeBills()
+        } else {
+            localStore.billsFlow
+        }
+    )
+        .map<List<CreditCardBill>, UiState<List<CreditCardBill>>> { UiState.Success(it) }
+        .catch { error ->
+            val fsErr = generateSequence(error) { it.cause }
+                .filterIsInstance<FirebaseFirestoreException>()
+                .firstOrNull()
+            if (fsErr == null && error is CancellationException) throw error
+            emit(UiState.Error((fsErr ?: error).message ?: "Failed to load bills"))
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000L),
+            initialValue = UiState.Loading
+        )
+
     private val _aiParseState = MutableStateFlow<AiParseState>(AiParseState.Idle)
     val aiParseState: StateFlow<AiParseState> = _aiParseState.asStateFlow()
 
@@ -229,6 +273,8 @@ class FinLedgerViewModel(
         linkedPaymentModes: List<String>,
         creditLimit: Double? = null,
         dueDay: Int? = null,
+        statementDay: Int? = null,
+        emiAmount: Double? = null,
         counterparty: String? = null,
         onSuccess: () -> Unit = {}
     ) {
@@ -236,9 +282,9 @@ class FinLedgerViewModel(
         viewModelScope.launch {
             _isSaving.value = true
             val result = if (isSignedIn && repository != null) {
-                repository.addAccount(name, type, initialBalance, linkedPaymentModes, creditLimit, dueDay, counterparty)
+                repository.addAccount(name, type, initialBalance, linkedPaymentModes, creditLimit, dueDay, statementDay, emiAmount, counterparty)
             } else {
-                localStore.addAccount(name, type, initialBalance, linkedPaymentModes, creditLimit, dueDay, counterparty)
+                localStore.addAccount(name, type, initialBalance, linkedPaymentModes, creditLimit, dueDay, statementDay, emiAmount, counterparty)
             }
             result
                 .onSuccess {
@@ -259,6 +305,8 @@ class FinLedgerViewModel(
         linkedPaymentModes: List<String>,
         creditLimit: Double? = null,
         dueDay: Int? = null,
+        statementDay: Int? = null,
+        emiAmount: Double? = null,
         counterparty: String? = null,
         onSuccess: () -> Unit = {}
     ) {
@@ -266,9 +314,9 @@ class FinLedgerViewModel(
         viewModelScope.launch {
             _isSaving.value = true
             val result = if (isSignedIn && repository != null) {
-                repository.updateAccount(accountId, name, type, linkedPaymentModes, creditLimit, dueDay, counterparty)
+                repository.updateAccount(accountId, name, type, linkedPaymentModes, creditLimit, dueDay, statementDay, emiAmount, counterparty)
             } else {
-                localStore.updateAccount(accountId, name, type, linkedPaymentModes, creditLimit, dueDay, counterparty)
+                localStore.updateAccount(accountId, name, type, linkedPaymentModes, creditLimit, dueDay, statementDay, emiAmount, counterparty)
             }
             result
                 .onSuccess {
@@ -448,6 +496,171 @@ class FinLedgerViewModel(
         }
     }
 
+    fun addEmi(
+        account: Account,
+        title: String,
+        totalAmount: Double,
+        monthlyInstallment: Double,
+        tenureMonths: Int,
+        paidMonths: Int,
+        billingDay: Int,
+        limitBlocked: Boolean,
+        interestRateAnnual: Double? = null,
+        processingFee: Double? = null,
+        startTimestampMs: Long = System.currentTimeMillis(),
+        note: String? = null,
+        onSuccess: () -> Unit = {}
+    ) {
+        if (_isSaving.value) return
+        viewModelScope.launch {
+            _isSaving.value = true
+            val result = if (isSignedIn && repository != null) {
+                repository.addEmi(account, title, totalAmount, monthlyInstallment, tenureMonths, paidMonths, billingDay, limitBlocked, interestRateAnnual, processingFee, startTimestampMs, note)
+            } else {
+                localStore.addEmi(account, title, totalAmount, monthlyInstallment, tenureMonths, paidMonths, billingDay, limitBlocked, interestRateAnnual, processingFee, startTimestampMs, note)
+            }
+            result
+                .onSuccess {
+                    _feedbackMessage.value = "EMI \"$title\" added"
+                    onSuccess()
+                }
+                .onFailure { _feedbackMessage.value = it.localizedMessage ?: "Failed to add EMI" }
+            _isSaving.value = false
+        }
+    }
+
+    fun postEmiInstallment(
+        emi: CreditCardEmi,
+        chargeAccount: Account,
+        amount: Double = emi.monthlyInstallment,
+        note: String? = null,
+        timestampEpochMs: Long = System.currentTimeMillis(),
+        onSuccess: () -> Unit = {}
+    ) {
+        if (_isSaving.value) return
+        viewModelScope.launch {
+            _isSaving.value = true
+            val result = if (isSignedIn && repository != null) {
+                repository.postEmiInstallment(emi, chargeAccount, amount, note, timestampEpochMs)
+            } else {
+                localStore.postEmiInstallment(emi, chargeAccount, amount, note, timestampEpochMs)
+            }
+            result
+                .onSuccess {
+                    _feedbackMessage.value = "Installment posted (${(emi.paidMonths + 1).coerceAtMost(emi.tenureMonths)}/${emi.tenureMonths})"
+                    onSuccess()
+                }
+                .onFailure { _feedbackMessage.value = it.localizedMessage ?: "Failed to post EMI" }
+            _isSaving.value = false
+        }
+    }
+
+    fun closeEmi(
+        emi: CreditCardEmi,
+        foreclosureAmount: Double? = null,
+        payFromAccount: Account? = null,
+        onSuccess: () -> Unit = {}
+    ) {
+        if (_isSaving.value) return
+        viewModelScope.launch {
+            _isSaving.value = true
+            val result = if (isSignedIn && repository != null) {
+                repository.closeEmi(emi, foreclosureAmount, payFromAccount)
+            } else {
+                localStore.closeEmi(emi, foreclosureAmount, payFromAccount)
+            }
+            result
+                .onSuccess {
+                    _feedbackMessage.value = "EMI closed"
+                    onSuccess()
+                }
+                .onFailure { _feedbackMessage.value = it.localizedMessage ?: "Failed to close EMI" }
+            _isSaving.value = false
+        }
+    }
+
+    fun deleteEmi(emiId: String) {
+        viewModelScope.launch {
+            val result = if (isSignedIn && repository != null) {
+                repository.deleteEmi(emiId)
+            } else {
+                localStore.deleteEmi(emiId)
+            }
+            result
+                .onSuccess { _feedbackMessage.value = "EMI removed" }
+                .onFailure { _feedbackMessage.value = it.localizedMessage ?: "Failed to delete EMI" }
+        }
+    }
+
+    fun addBill(
+        account: Account,
+        periodLabel: String,
+        statementDateMs: Long,
+        dueDateMs: Long,
+        totalDue: Double,
+        minimumDue: Double? = null,
+        paidAmount: Double = 0.0,
+        note: String? = null,
+        onSuccess: () -> Unit = {}
+    ) {
+        if (_isSaving.value) return
+        viewModelScope.launch {
+            _isSaving.value = true
+            val result = if (isSignedIn && repository != null) {
+                repository.addBill(account, periodLabel, statementDateMs, dueDateMs, totalDue, minimumDue, paidAmount, note)
+            } else {
+                localStore.addBill(account, periodLabel, statementDateMs, dueDateMs, totalDue, minimumDue, paidAmount, note)
+            }
+            result
+                .onSuccess {
+                    _feedbackMessage.value = "Bill \"$periodLabel\" saved"
+                    onSuccess()
+                }
+                .onFailure { _feedbackMessage.value = it.localizedMessage ?: "Failed to save bill" }
+            _isSaving.value = false
+        }
+    }
+
+    fun payBill(
+        bill: CreditCardBill,
+        creditCardAccount: Account,
+        fundingAccount: Account,
+        amount: Double,
+        note: String? = null,
+        timestampEpochMs: Long = System.currentTimeMillis(),
+        onSuccess: () -> Unit = {}
+    ) {
+        if (_isSaving.value) return
+        viewModelScope.launch {
+            _isSaving.value = true
+            val result = if (isSignedIn && repository != null) {
+                repository.payBill(bill, creditCardAccount, fundingAccount, amount, note, timestampEpochMs)
+            } else {
+                localStore.payBill(bill, creditCardAccount, fundingAccount, amount, note, timestampEpochMs)
+            }
+            result
+                .onSuccess {
+                    _feedbackMessage.value = "Bill payment recorded"
+                    onSuccess()
+                }
+                .onFailure { _feedbackMessage.value = it.localizedMessage ?: "Failed to pay bill" }
+            _isSaving.value = false
+        }
+    }
+
+    fun deleteBill(billId: String) {
+        viewModelScope.launch {
+            val result = if (isSignedIn && repository != null) {
+                repository.deleteBill(billId)
+            } else {
+                localStore.deleteBill(billId)
+            }
+            result
+                .onSuccess { _feedbackMessage.value = "Bill deleted" }
+                .onFailure { _feedbackMessage.value = it.localizedMessage ?: "Failed to delete bill" }
+        }
+    }
+
     fun parseWithAi(sentence: String, accounts: List<Account>, currencySymbol: String) {
         aiParseJob?.cancel()
         aiParseJob = viewModelScope.launch {
@@ -470,7 +683,9 @@ class FinLedgerViewModel(
         accounts: List<Account>,
         transactions: List<TransactionRecord>,
         profile: UserProfile?,
-        currencySymbol: String
+        currencySymbol: String,
+        emis: List<CreditCardEmi> = emptyList(),
+        bills: List<CreditCardBill> = emptyList()
     ) {
         val trimmed = question.trim()
         if (trimmed.isEmpty() || _isChatStreaming.value) return
@@ -491,6 +706,8 @@ class FinLedgerViewModel(
                     transactions = transactions,
                     profile = profile,
                     currencySymbol = currencySymbol,
+                    emis = emis,
+                    bills = bills,
                     onChunk = { accumulated ->
                         _chatMessages.value = _chatMessages.value.map { msg ->
                             if (msg.id == assistantMsg.id) msg.copy(text = accumulated, isStreaming = true)

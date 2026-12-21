@@ -365,9 +365,11 @@ fun categoryIcon(category: String): ImageVector = when (category.lowercase()) {
     "groceries" -> Icons.Rounded.ShoppingBag
     "transport" -> Icons.Rounded.DirectionsCar
     "fuel" -> Icons.Rounded.LocalGasStation
-    "bills & utilities", "bills" -> Icons.AutoMirrored.Rounded.ReceiptLong
+    "bills & utilities", "bills", "credit card bill" -> Icons.AutoMirrored.Rounded.ReceiptLong
     "rent" -> Icons.Rounded.Home
     "loan emi", "loan received" -> Icons.Rounded.RealEstateAgent
+    "credit card emi" -> Icons.Rounded.CreditCard
+    "card fees & interest" -> Icons.Rounded.Bolt
     "recharge" -> Icons.Rounded.PhoneAndroid
     "entertainment" -> Icons.Rounded.Movie
     "health" -> Icons.Rounded.LocalHospital
@@ -392,9 +394,10 @@ fun categoryColor(category: String, indexFallback: Int = 0): Color = when (categ
     "groceries" -> ChartMint
     "transport" -> ChartAmber
     "fuel" -> ChartOrange
-    "bills & utilities", "bills" -> ChartViolet
+    "bills & utilities", "bills", "credit card bill" -> ChartViolet
     "rent" -> ChartIndigo
-    "loan emi" -> ChartCoral
+    "loan emi", "credit card emi" -> ChartCoral
+    "card fees & interest" -> ChartOrange
     "recharge" -> ChartTeal
     "entertainment" -> ChartPink
     "health" -> ChartOrange

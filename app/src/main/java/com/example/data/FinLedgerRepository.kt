@@ -38,6 +38,8 @@ class FinLedgerRepository(private val db: FirebaseFirestore) {
     private fun userDoc(uid: String) = db.collection("users").document(uid)
     private fun accountsCol(uid: String) = userDoc(uid).collection("accounts")
     private fun transactionsCol(uid: String) = userDoc(uid).collection("transactions")
+    private fun emisCol(uid: String) = userDoc(uid).collection("emis")
+    private fun billsCol(uid: String) = userDoc(uid).collection("bills")
 
     fun observeUserProfile(): Flow<UserProfile?> = flow {
         val uid = requireUserId()
@@ -97,6 +99,57 @@ class FinLedgerRepository(private val db: FirebaseFirestore) {
                 .snapshots()
                 .map { snapshot ->
                     snapshot.toObjects(TransactionRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val toLog = firestoreError ?: (error as? Exception)
+                    if (toLog != null && auth.currentUser?.uid == uid) {
+                        handleFirestoreError(toLog, OperationType.LIST, path)
+                    }
+                    throw error
+                }
+        )
+    }
+
+    fun observeEmis(): Flow<List<CreditCardEmi>> = flow {
+        val uid = requireUserId()
+        val path = "users/$uid/emis"
+        emitAll(
+            emisCol(uid).snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(CreditCardEmi::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .sortedWith(
+                            compareBy<CreditCardEmi> { if (it.emiStatus == EmiStatus.ACTIVE) 0 else 1 }
+                                .thenBy { it.billingDay }
+                                .thenBy { it.title.lowercase() }
+                        )
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val toLog = firestoreError ?: (error as? Exception)
+                    if (toLog != null && auth.currentUser?.uid == uid) {
+                        handleFirestoreError(toLog, OperationType.LIST, path)
+                    }
+                    throw error
+                }
+        )
+    }
+
+    fun observeBills(): Flow<List<CreditCardBill>> = flow {
+        val uid = requireUserId()
+        val path = "users/$uid/bills"
+        emitAll(
+            billsCol(uid)
+                .orderBy("statementDateMs", Query.Direction.DESCENDING)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(CreditCardBill::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                 }
                 .catch { error ->
                     val firestoreError = generateSequence(error) { it.cause }
@@ -210,6 +263,8 @@ class FinLedgerRepository(private val db: FirebaseFirestore) {
                             "linkedPaymentModes" to acc.linkedPaymentModes.take(10),
                             "creditLimit" to acc.creditLimit?.takeIf { it >= 0.0 && it <= 1_000_000_000.0 },
                             "dueDay" to acc.dueDay?.takeIf { it in 1..31 },
+                            "statementDay" to acc.statementDay?.takeIf { it in 1..31 },
+                            "emiAmount" to acc.emiAmount?.takeIf { it.isFinite() && it in 0.0..100_000_000.0 },
                             "counterparty" to acc.counterparty?.trim()?.takeIf { it.isNotEmpty() }?.take(60),
                             "createdAt" to FieldValue.serverTimestamp(),
                             "updatedAt" to FieldValue.serverTimestamp()
@@ -287,6 +342,66 @@ class FinLedgerRepository(private val db: FirebaseFirestore) {
                 batch.commit().await()
             }
 
+            // Migrate credit card EMIs referencing valid committed accounts
+            val validEmis = snapshot.emis.filter { it.accountId in validAccountIds && it.totalAmount > 0.0 && it.monthlyInstallment > 0.0 }
+            path = emisCol(uid).path
+            for (chunk in validEmis.chunked(400)) {
+                val batch = db.batch()
+                chunk.forEach { e ->
+                    val tenure = e.tenureMonths.coerceIn(1, 360)
+                    val paid = e.paidMonths.coerceIn(0, tenure)
+                    val payload = mapOf<String, Any?>(
+                        "userId" to uid,
+                        "accountId" to e.accountId,
+                        "accountName" to e.accountName.trim().ifEmpty { "Credit Card" }.take(50),
+                        "title" to e.title.trim().ifEmpty { "EMI" }.take(60),
+                        "totalAmount" to e.totalAmount.coerceIn(0.01, 100_000_000.0),
+                        "monthlyInstallment" to e.monthlyInstallment.coerceIn(0.01, 100_000_000.0),
+                        "interestRateAnnual" to e.interestRateAnnual?.takeIf { it.isFinite() && it in 0.0..100.0 },
+                        "processingFee" to e.processingFee?.takeIf { it.isFinite() && it in 0.0..1_000_000.0 },
+                        "tenureMonths" to tenure,
+                        "paidMonths" to paid,
+                        "remainingAmount" to e.remainingAmount.coerceIn(0.0, 100_000_000.0),
+                        "billingDay" to e.billingDay.coerceIn(1, 31),
+                        "limitBlocked" to e.limitBlocked,
+                        "startTimestampMs" to e.startTimestampMs.coerceAtLeast(1L),
+                        "status" to e.emiStatus.name,
+                        "lastPaidTimestampMs" to e.lastPaidTimestampMs?.takeIf { it > 0L },
+                        "note" to e.note?.trim()?.takeIf { it.isNotEmpty() }?.take(200),
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    ).filterValues { it != null }
+                    batch.set(emisCol(uid).document(e.id), payload)
+                }
+                batch.commit().await()
+            }
+
+            // Migrate credit card bills referencing valid committed accounts
+            val validBills = snapshot.bills.filter { it.accountId in validAccountIds && it.totalDue > 0.0 }
+            path = billsCol(uid).path
+            for (chunk in validBills.chunked(400)) {
+                val batch = db.batch()
+                chunk.forEach { b ->
+                    val payload = mapOf<String, Any?>(
+                        "userId" to uid,
+                        "accountId" to b.accountId,
+                        "accountName" to b.accountName.trim().ifEmpty { "Credit Card" }.take(50),
+                        "periodLabel" to b.periodLabel.trim().ifEmpty { "Statement" }.take(40),
+                        "statementDateMs" to b.statementDateMs.coerceAtLeast(1L),
+                        "dueDateMs" to b.dueDateMs.coerceAtLeast(1L),
+                        "totalDue" to b.totalDue.coerceIn(0.01, 100_000_000.0),
+                        "minimumDue" to b.minimumDue?.takeIf { it.isFinite() && it in 0.0..100_000_000.0 },
+                        "paidAmount" to b.paidAmount.coerceIn(0.0, 100_000_000.0),
+                        "status" to b.billStatus.name,
+                        "note" to b.note?.trim()?.takeIf { it.isNotEmpty() }?.take(200),
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    ).filterValues { it != null }
+                    batch.set(billsCol(uid).document(b.id), payload)
+                }
+                batch.commit().await()
+            }
+
             Result.success(migratedAccounts to migratedTxs)
         } catch (e: CancellationException) {
             throw e
@@ -333,6 +448,8 @@ class FinLedgerRepository(private val db: FirebaseFirestore) {
         linkedPaymentModes: List<String>,
         creditLimit: Double? = null,
         dueDay: Int? = null,
+        statementDay: Int? = null,
+        emiAmount: Double? = null,
         counterparty: String? = null
     ): Result<String> {
         var path = "users/${auth.currentUser?.uid ?: "unauthenticated"}/accounts"
@@ -352,6 +469,8 @@ class FinLedgerRepository(private val db: FirebaseFirestore) {
                 .take(10)
             val cleanLimit = creditLimit?.takeIf { it.isFinite() && it >= 0.0 && it <= 1_000_000_000.0 }
             val cleanDueDay = dueDay?.takeIf { it in 1..31 }
+            val cleanStatementDay = statementDay?.takeIf { it in 1..31 }
+            val cleanEmiAmount = emiAmount?.takeIf { it.isFinite() && it >= 0.0 && it <= 100_000_000.0 }
             val cleanCounterparty = counterparty?.trim()?.takeIf { it.isNotEmpty() }?.take(60)
 
             val docRef = accountsCol(uid).document()
@@ -365,6 +484,8 @@ class FinLedgerRepository(private val db: FirebaseFirestore) {
                 "linkedPaymentModes" to cleanedModes,
                 "creditLimit" to cleanLimit,
                 "dueDay" to cleanDueDay,
+                "statementDay" to cleanStatementDay,
+                "emiAmount" to cleanEmiAmount,
                 "counterparty" to cleanCounterparty,
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
@@ -386,6 +507,8 @@ class FinLedgerRepository(private val db: FirebaseFirestore) {
         linkedPaymentModes: List<String>,
         creditLimit: Double? = null,
         dueDay: Int? = null,
+        statementDay: Int? = null,
+        emiAmount: Double? = null,
         counterparty: String? = null
     ): Result<Unit> {
         var path = "users/${auth.currentUser?.uid ?: "unauthenticated"}/accounts/$accountId"
@@ -403,6 +526,8 @@ class FinLedgerRepository(private val db: FirebaseFirestore) {
                 .take(10)
             val cleanLimit = creditLimit?.takeIf { it.isFinite() && it >= 0.0 && it <= 1_000_000_000.0 }
             val cleanDueDay = dueDay?.takeIf { it in 1..31 }
+            val cleanStatementDay = statementDay?.takeIf { it in 1..31 }
+            val cleanEmiAmount = emiAmount?.takeIf { it.isFinite() && it >= 0.0 && it <= 100_000_000.0 }
             val cleanCounterparty = counterparty?.trim()?.takeIf { it.isNotEmpty() }?.take(60)
 
             val docRef = accountsCol(uid).document(accountId)
@@ -415,6 +540,8 @@ class FinLedgerRepository(private val db: FirebaseFirestore) {
             )
             updates["creditLimit"] = cleanLimit ?: FieldValue.delete()
             updates["dueDay"] = cleanDueDay ?: FieldValue.delete()
+            updates["statementDay"] = cleanStatementDay ?: FieldValue.delete()
+            updates["emiAmount"] = cleanEmiAmount ?: FieldValue.delete()
             updates["counterparty"] = cleanCounterparty ?: FieldValue.delete()
             docRef.update(updates).await()
             Result.success(Unit)
@@ -923,6 +1050,347 @@ class FinLedgerRepository(private val db: FirebaseFirestore) {
                 }
             }
             batch.commit().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun addEmi(
+        account: Account,
+        title: String,
+        totalAmount: Double,
+        monthlyInstallment: Double,
+        tenureMonths: Int,
+        paidMonths: Int,
+        billingDay: Int,
+        limitBlocked: Boolean,
+        interestRateAnnual: Double? = null,
+        processingFee: Double? = null,
+        startTimestampMs: Long = System.currentTimeMillis(),
+        note: String? = null
+    ): Result<String> {
+        var path = "users/${auth.currentUser?.uid ?: "unauthenticated"}/emis"
+        return try {
+            val uid = requireUserId()
+            val cleanTitle = title.trim().take(60)
+            require(cleanTitle.isNotEmpty()) { "EMI title is required." }
+            require(totalAmount.isFinite() && totalAmount > 0.0 && totalAmount <= 100_000_000.0) { "Enter a valid principal amount." }
+            require(monthlyInstallment.isFinite() && monthlyInstallment > 0.0 && monthlyInstallment <= 100_000_000.0) { "Enter a valid monthly EMI." }
+            val safeTenure = tenureMonths.coerceIn(1, 360)
+            val safePaid = paidMonths.coerceIn(0, safeTenure)
+            val remainingPrincipal = if (safePaid >= safeTenure) 0.0 else {
+                ((totalAmount * (safeTenure - safePaid)) / safeTenure.toDouble()).coerceAtLeast(0.0)
+            }
+            val safeStatus = if (safePaid >= safeTenure) EmiStatus.CLOSED else EmiStatus.ACTIVE
+
+            val docRef = emisCol(uid).document()
+            path = docRef.path
+            val payload = mapOf<String, Any?>(
+                "userId" to uid,
+                "accountId" to account.id,
+                "accountName" to account.name.take(50),
+                "title" to cleanTitle,
+                "totalAmount" to totalAmount,
+                "monthlyInstallment" to monthlyInstallment,
+                "interestRateAnnual" to interestRateAnnual?.takeIf { it.isFinite() && it in 0.0..100.0 },
+                "processingFee" to processingFee?.takeIf { it.isFinite() && it in 0.0..1_000_000.0 },
+                "tenureMonths" to safeTenure,
+                "paidMonths" to safePaid,
+                "remainingAmount" to remainingPrincipal,
+                "billingDay" to billingDay.coerceIn(1, 31),
+                "limitBlocked" to limitBlocked,
+                "startTimestampMs" to startTimestampMs.coerceAtLeast(1L),
+                "status" to safeStatus.name,
+                "note" to note?.trim()?.takeIf { it.isNotEmpty() }?.take(200),
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            ).filterValues { it != null }
+            docRef.set(payload).await()
+            Result.success(docRef.id)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun postEmiInstallment(
+        emi: CreditCardEmi,
+        chargeAccount: Account,
+        amount: Double = emi.monthlyInstallment,
+        note: String? = null,
+        timestampEpochMs: Long = System.currentTimeMillis()
+    ): Result<Unit> {
+        var path = "users/${auth.currentUser?.uid ?: "unauthenticated"}/emis/${emi.id}"
+        return try {
+            val uid = requireUserId()
+            require(emi.id.isNotBlank()) { "Invalid EMI ID." }
+            require(amount.isFinite() && amount > 0.0 && amount <= 100_000_000.0) { "Amount must be greater than 0." }
+            val nextPaid = (emi.paidMonths + 1).coerceAtMost(emi.tenureMonths)
+            val perMonthPrincipal = if (emi.tenureMonths > 0) emi.totalAmount / emi.tenureMonths else emi.remainingAmount
+            val nextRemaining = if (nextPaid >= emi.tenureMonths) 0.0 else (emi.remainingAmount - perMonthPrincipal).coerceAtLeast(0.0)
+            val nextStatus = if (nextPaid >= emi.tenureMonths) EmiStatus.CLOSED else EmiStatus.ACTIVE
+            val cleanNote = note?.trim()?.takeIf { it.isNotEmpty() }?.take(300)
+                ?: "${emi.title} (EMI $nextPaid/${emi.tenureMonths})".take(300)
+
+            val txRef = transactionsCol(uid).document()
+            val emiRef = emisCol(uid).document(emi.id)
+            val accRef = accountsCol(uid).document(chargeAccount.id)
+            path = emiRef.path
+
+            val batch = db.batch()
+            batch.set(
+                txRef,
+                mapOf(
+                    "userId" to uid,
+                    "type" to TransactionType.EXPENSE.name,
+                    "amount" to amount,
+                    "category" to "Credit Card EMI",
+                    "accountId" to chargeAccount.id,
+                    "accountName" to chargeAccount.name.take(50),
+                    "note" to cleanNote,
+                    "tags" to listOf("emi"),
+                    "timestampEpochMs" to timestampEpochMs.coerceAtLeast(1L),
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            batch.update(
+                accRef,
+                mapOf(
+                    "balance" to FieldValue.increment(-amount),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            batch.update(
+                emiRef,
+                mapOf(
+                    "paidMonths" to nextPaid,
+                    "remainingAmount" to nextRemaining,
+                    "status" to nextStatus.name,
+                    "lastPaidTimestampMs" to timestampEpochMs.coerceAtLeast(1L),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            batch.commit().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun closeEmi(
+        emi: CreditCardEmi,
+        foreclosureAmount: Double? = null,
+        payFromAccount: Account? = null,
+        timestampEpochMs: Long = System.currentTimeMillis()
+    ): Result<Unit> {
+        var path = "users/${auth.currentUser?.uid ?: "unauthenticated"}/emis/${emi.id}"
+        return try {
+            val uid = requireUserId()
+            require(emi.id.isNotBlank()) { "Invalid EMI ID." }
+            val emiRef = emisCol(uid).document(emi.id)
+            path = emiRef.path
+
+            val batch = db.batch()
+            if (foreclosureAmount != null && foreclosureAmount.isFinite() && foreclosureAmount > 0.0 && payFromAccount != null) {
+                val safeAmt = foreclosureAmount.coerceAtMost(100_000_000.0)
+                val txRef = transactionsCol(uid).document()
+                val accRef = accountsCol(uid).document(payFromAccount.id)
+                batch.set(
+                    txRef,
+                    mapOf(
+                        "userId" to uid,
+                        "type" to TransactionType.EXPENSE.name,
+                        "amount" to safeAmt,
+                        "category" to "Credit Card EMI",
+                        "accountId" to payFromAccount.id,
+                        "accountName" to payFromAccount.name.take(50),
+                        "note" to "${emi.title} (EMI Foreclosure)".take(300),
+                        "tags" to listOf("emi", "foreclosure"),
+                        "timestampEpochMs" to timestampEpochMs.coerceAtLeast(1L),
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                batch.update(
+                    accRef,
+                    mapOf(
+                        "balance" to FieldValue.increment(-safeAmt),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
+            batch.update(
+                emiRef,
+                mapOf(
+                    "paidMonths" to emi.tenureMonths,
+                    "remainingAmount" to 0.0,
+                    "status" to EmiStatus.CLOSED.name,
+                    "lastPaidTimestampMs" to timestampEpochMs.coerceAtLeast(1L),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            batch.commit().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteEmi(emiId: String): Result<Unit> {
+        var path = "users/${auth.currentUser?.uid ?: "unauthenticated"}/emis/$emiId"
+        return try {
+            val uid = requireUserId()
+            require(emiId.isNotBlank()) { "Invalid EMI ID." }
+            val ref = emisCol(uid).document(emiId)
+            path = ref.path
+            ref.delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun addBill(
+        account: Account,
+        periodLabel: String,
+        statementDateMs: Long,
+        dueDateMs: Long,
+        totalDue: Double,
+        minimumDue: Double? = null,
+        paidAmount: Double = 0.0,
+        note: String? = null
+    ): Result<String> {
+        var path = "users/${auth.currentUser?.uid ?: "unauthenticated"}/bills"
+        return try {
+            val uid = requireUserId()
+            val cleanLabel = periodLabel.trim().take(40)
+            require(cleanLabel.isNotEmpty()) { "Billing period label is required." }
+            require(totalDue.isFinite() && totalDue > 0.0 && totalDue <= 100_000_000.0) { "Total due must be greater than 0." }
+            val safePaid = paidAmount.takeIf { it.isFinite() && it >= 0.0 }?.coerceAtMost(100_000_000.0) ?: 0.0
+            val status = when {
+                safePaid >= totalDue - 0.01 -> BillStatus.PAID
+                safePaid > 0.0 -> BillStatus.PARTIAL
+                else -> BillStatus.UNPAID
+            }
+            val docRef = billsCol(uid).document()
+            path = docRef.path
+            val payload = mapOf<String, Any?>(
+                "userId" to uid,
+                "accountId" to account.id,
+                "accountName" to account.name.take(50),
+                "periodLabel" to cleanLabel,
+                "statementDateMs" to statementDateMs.coerceAtLeast(1L),
+                "dueDateMs" to dueDateMs.coerceAtLeast(1L),
+                "totalDue" to totalDue,
+                "minimumDue" to minimumDue?.takeIf { it.isFinite() && it in 0.0..100_000_000.0 },
+                "paidAmount" to safePaid,
+                "status" to status.name,
+                "note" to note?.trim()?.takeIf { it.isNotEmpty() }?.take(200),
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            ).filterValues { it != null }
+            docRef.set(payload).await()
+            Result.success(docRef.id)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun payBill(
+        bill: CreditCardBill,
+        creditCardAccount: Account,
+        fundingAccount: Account,
+        amount: Double,
+        note: String? = null,
+        timestampEpochMs: Long = System.currentTimeMillis()
+    ): Result<Unit> {
+        var path = "users/${auth.currentUser?.uid ?: "unauthenticated"}/bills/${bill.id}"
+        return try {
+            val uid = requireUserId()
+            require(bill.id.isNotBlank()) { "Invalid bill ID." }
+            require(amount.isFinite() && amount > 0.0 && amount <= 100_000_000.0) { "Payment amount must be greater than 0." }
+            require(fundingAccount.id != creditCardAccount.id) { "Choose a different account to pay from." }
+            val newPaid = (bill.paidAmount + amount).coerceAtMost(100_000_000.0)
+            val newStatus = when {
+                newPaid >= bill.totalDue - 0.01 -> BillStatus.PAID
+                newPaid > 0.0 -> BillStatus.PARTIAL
+                else -> BillStatus.UNPAID
+            }
+            val cleanNote = note?.trim()?.takeIf { it.isNotEmpty() }?.take(300)
+                ?: "${creditCardAccount.name} bill (${bill.periodLabel})".take(300)
+
+            val txRef = transactionsCol(uid).document()
+            val srcRef = accountsCol(uid).document(fundingAccount.id)
+            val dstRef = accountsCol(uid).document(creditCardAccount.id)
+            val billRef = billsCol(uid).document(bill.id)
+            path = billRef.path
+
+            val batch = db.batch()
+            batch.set(
+                txRef,
+                mapOf(
+                    "userId" to uid,
+                    "type" to TransactionType.TRANSFER.name,
+                    "amount" to amount,
+                    "category" to "Credit Card Bill",
+                    "accountId" to fundingAccount.id,
+                    "accountName" to fundingAccount.name.take(50),
+                    "toAccountId" to creditCardAccount.id,
+                    "toAccountName" to creditCardAccount.name.take(50),
+                    "note" to cleanNote,
+                    "tags" to listOf("cc-bill"),
+                    "timestampEpochMs" to timestampEpochMs.coerceAtLeast(1L),
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            batch.update(srcRef, mapOf("balance" to FieldValue.increment(-amount), "updatedAt" to FieldValue.serverTimestamp()))
+            batch.update(dstRef, mapOf("balance" to FieldValue.increment(amount), "updatedAt" to FieldValue.serverTimestamp()))
+            batch.update(
+                billRef,
+                mapOf(
+                    "paidAmount" to newPaid,
+                    "status" to newStatus.name,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            batch.commit().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteBill(billId: String): Result<Unit> {
+        var path = "users/${auth.currentUser?.uid ?: "unauthenticated"}/bills/$billId"
+        return try {
+            val uid = requireUserId()
+            require(billId.isNotBlank()) { "Invalid bill ID." }
+            val ref = billsCol(uid).document(billId)
+            path = ref.path
+            ref.delete().await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e

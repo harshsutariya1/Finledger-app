@@ -56,8 +56,15 @@ import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
 import com.example.data.Account
 import com.example.data.AccountType
+import com.example.data.BillStatus
+import com.example.data.CreditCardBill
+import com.example.data.CreditCardEmi
+import com.example.data.EmiStatus
+import com.example.data.TransactionRecord
 import com.example.data.UserProfile
+import com.example.data.computeCreditCardSummary
 import com.example.data.formatMoney
+import com.example.data.formatMoneyCompact
 import com.example.data.onGoogleSignInClicked
 import com.example.ui.components.EmptyLedgerCard
 import com.example.ui.components.accountTypeColor
@@ -89,6 +96,9 @@ fun AccountsScreen(
     localTxCount: Int,
     profile: UserProfile?,
     accounts: List<Account>,
+    emis: List<CreditCardEmi> = emptyList(),
+    bills: List<CreditCardBill> = emptyList(),
+    transactions: List<TransactionRecord> = emptyList(),
     onSignInSuccess: () -> Unit,
     onAddAccountClick: () -> Unit,
     onImportPaytmClick: () -> Unit,
@@ -109,6 +119,14 @@ fun AccountsScreen(
     val totalAssets = remember(accounts) { accounts.filter { it.balance >= 0.0 }.sumOf { it.balance } }
     val totalLiabilities = remember(accounts) { accounts.filter { it.balance < 0.0 }.sumOf { -it.balance } }
     val netWorth = remember(accounts) { accounts.sumOf { it.balance } }
+    val totalUnpaidBills = remember(bills) {
+        bills.filter { it.billStatus != BillStatus.PAID }.sumOf { it.remainingDue }
+    }
+    val totalMonthlyEmis = remember(emis, accounts) {
+        val ccEmis = emis.filter { it.emiStatus == EmiStatus.ACTIVE }.sumOf { it.monthlyInstallment }
+        val loanEmis = accounts.filter { it.accountType == AccountType.LOAN }.sumOf { it.emiAmount ?: 0.0 }
+        ccEmis + loanEmis
+    }
 
     val grouped = remember(accounts) {
         AccountType.displayOrder.mapNotNull { type ->
@@ -254,6 +272,50 @@ fun AccountsScreen(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
+                            }
+                        }
+                    }
+                    if (totalUnpaidBills > 0.0 || totalMonthlyEmis > 0.0) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            if (totalUnpaidBills > 0.0) {
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = FinSurfaceMuted,
+                                    border = BorderStroke(0.5.dp, FinBorder),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                                        Text("CC BILLS DUE", style = MaterialTheme.typography.labelSmall, color = FinTextSecondary)
+                                        Text(
+                                            text = if (showBalance) formatMoneyCompact(totalUnpaidBills, currency) else "$currency•••",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = FinCoralRed
+                                        )
+                                    }
+                                }
+                            }
+                            if (totalMonthlyEmis > 0.0) {
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = FinSurfaceMuted,
+                                    border = BorderStroke(0.5.dp, FinBorder),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                                        Text("MONTHLY EMIs", style = MaterialTheme.typography.labelSmall, color = FinTextSecondary)
+                                        Text(
+                                            text = if (showBalance) "${formatMoneyCompact(totalMonthlyEmis, currency)}/mo" else "$currency•••",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = FinSkyBlue
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -494,12 +556,37 @@ fun AccountsScreen(
 
                 items(list, key = { it.id }) { account ->
                     val tint = accountTypeColor(account.accountType)
+                    val cardSummary = if (account.accountType == AccountType.CREDIT_CARD) {
+                        remember(account, emis, bills, transactions) {
+                            computeCreditCardSummary(account, emis, bills, transactions)
+                        }
+                    } else null
                     val subtitleParts = buildList {
                         account.counterparty?.takeIf { it.isNotBlank() }?.let { add(it) }
-                        account.creditLimit?.takeIf { it > 0.0 }?.let { limit ->
-                            val used = if (account.balance < 0) abs(account.balance) else 0.0
-                            val pct = ((used / limit) * 100).toInt().coerceIn(0, 100)
-                            add(if (account.accountType == AccountType.CREDIT_CARD) "$pct% used" else "$pct% left")
+                        if (cardSummary != null) {
+                            cardSummary.utilizationRatio?.let { ratio ->
+                                add("${(ratio * 100).toInt()}% used")
+                            }
+                            if (showBalance) {
+                                cardSummary.availableCredit?.let { avail ->
+                                    add("Avail ${formatMoneyCompact(avail, currency)}")
+                                }
+                            }
+                            if (cardSummary.unpaidBillCount > 0) {
+                                add("${cardSummary.unpaidBillCount} bill due")
+                            }
+                            if (cardSummary.activeEmiCount > 0) {
+                                add("${cardSummary.activeEmiCount} EMI")
+                            }
+                        } else {
+                            account.creditLimit?.takeIf { it > 0.0 }?.let { limit ->
+                                val used = if (account.balance < 0) abs(account.balance) else 0.0
+                                val pct = ((used / limit) * 100).toInt().coerceIn(0, 100)
+                                add("$pct% left")
+                            }
+                            account.emiAmount?.takeIf { it > 0.0 && showBalance }?.let {
+                                add("EMI ${formatMoneyCompact(it, currency)}")
+                            }
                         }
                         account.dueDay?.let { add("Due $it") }
                         if (isEmpty() && account.linkedPaymentModes.isNotEmpty()) {
