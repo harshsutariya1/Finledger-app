@@ -6,18 +6,17 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -25,25 +24,26 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.AccountBalance
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Checkbox
-import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
@@ -61,6 +61,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.Account
@@ -68,13 +69,8 @@ import com.example.data.AccountType
 import com.example.data.PendingImportTransaction
 import com.example.data.SuggestedNewAccount
 import com.example.data.TransactionType
-import com.example.data.formatDateFull
 import com.example.data.formatMoney
 import com.example.ui.components.FinCircleIconButton
-import com.example.ui.components.accountTypeColor
-import com.example.ui.components.accountTypeIcon
-import com.example.ui.components.categoryColor
-import com.example.ui.components.categoryIcon
 import com.example.ui.theme.FinAmber
 import com.example.ui.theme.FinBg
 import com.example.ui.theme.FinBorder
@@ -87,7 +83,6 @@ import com.example.ui.theme.FinOnWhite
 import com.example.ui.theme.FinSkyBlue
 import com.example.ui.theme.FinSkyBlueDim
 import com.example.ui.theme.FinSurface
-import com.example.ui.theme.FinSurfaceElevated
 import com.example.ui.theme.FinSurfaceMuted
 import com.example.ui.theme.FinTextPrimary
 import com.example.ui.theme.FinTextSecondary
@@ -95,30 +90,54 @@ import com.example.ui.theme.FinTextTertiary
 import com.example.ui.theme.FinWhite
 import com.example.viewmodel.PaytmImportUiState
 
-@OptIn(ExperimentalLayoutApi::class)
+private enum class ImportFilter(val label: String) {
+    ALL("All"),
+    SELECTED("Selected"),
+    DUPLICATES("Duplicates"),
+    EXPENSES("Expenses"),
+    INCOME("Income"),
+    TRANSFERS("Transfers")
+}
+
 @Composable
 fun PaytmImportScreen(
     importState: PaytmImportUiState,
     existingAccounts: List<Account>,
     currencySymbol: String,
-    onPickPdf: (Uri) -> Unit,
+    onPickSources: (List<Uri>) -> Unit,
     onConfirmImport: (
         newAccounts: List<Pair<String, AccountType>>,
         selectedTransactions: List<PendingImportTransaction>
     ) -> Unit,
+    onReturnToReview: () -> Unit,
     onReset: () -> Unit,
     onBack: () -> Unit
 ) {
-    BackHandler(onBack = onBack)
+    val isImporting = importState is PaytmImportUiState.Importing
+    BackHandler {
+        if (!isImporting) {
+            onReset()
+            onBack()
+        }
+    }
 
     val pdfPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri != null) onPickPdf(uri)
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isNotEmpty()) onPickSources(uris)
+    }
+
+    val imagePickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 10)
+    ) { uris ->
+        if (uris.isNotEmpty()) onPickSources(uris)
     }
 
     val editableSuggested = remember { mutableStateListOf<SuggestedNewAccount>() }
     val editableTxs = remember { mutableStateListOf<PendingImportTransaction>() }
+    var editingTx by remember { mutableStateOf<PendingImportTransaction?>(null) }
+    var activeFilter by remember { mutableStateOf(ImportFilter.ALL) }
+    var searchQuery by remember { mutableStateOf("") }
 
     LaunchedEffect(importState) {
         if (importState is PaytmImportUiState.Review) {
@@ -126,6 +145,8 @@ fun PaytmImportScreen(
             editableSuggested.addAll(importState.preview.suggestedAccounts)
             editableTxs.clear()
             editableTxs.addAll(importState.preview.transactions)
+            activeFilter = ImportFilter.ALL
+            searchQuery = ""
         }
     }
 
@@ -147,20 +168,22 @@ fun PaytmImportScreen(
                 icon = Icons.AutoMirrored.Rounded.ArrowBack,
                 contentDescription = "Back",
                 onClick = {
-                    onReset()
-                    onBack()
+                    if (!isImporting) {
+                        onReset()
+                        onBack()
+                    }
                 },
                 modifier = Modifier.testTag("paytm_import_back")
             )
             Spacer(modifier = Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "Import Paytm PDF",
+                    text = "Import Transactions",
                     style = MaterialTheme.typography.titleLarge,
                     color = FinTextPrimary
                 )
                 Text(
-                    text = "Extract all linked bank accounts & transactions",
+                    text = "PDF statements, screenshots & receipts",
                     style = MaterialTheme.typography.bodySmall,
                     color = FinTextSecondary
                 )
@@ -192,20 +215,22 @@ fun PaytmImportScreen(
                     }
                     Spacer(modifier = Modifier.height(20.dp))
                     Text(
-                        text = "Upload Paytm Statement PDF",
+                        text = "Import from PDF or Images",
                         style = MaterialTheme.typography.headlineSmall,
                         fontWeight = FontWeight.Bold,
-                        color = FinTextPrimary
+                        color = FinTextPrimary,
+                        textAlign = TextAlign.Center
                     )
                     Spacer(modifier = Modifier.height(10.dp))
                     Text(
-                        text = "Select your downloaded Paytm Passbook / Statement PDF. We'll read transactions from every linked bank account, wallet & UPI ID, suggest missing accounts to create, and let you review everything before adding.",
+                        text = "Upload any bank statement, credit card bill, Paytm / PhonePe / GPay history, SMS screenshot, or receipt. AI accurately detects every transaction, date & time, category, account, transfer, and already-added duplicates.",
                         style = MaterialTheme.typography.bodyMedium,
-                        color = FinTextSecondary
+                        color = FinTextSecondary,
+                        textAlign = TextAlign.Center
                     )
                     Spacer(modifier = Modifier.height(28.dp))
                     Button(
-                        onClick = { pdfPickerLauncher.launch(arrayOf("application/pdf")) },
+                        onClick = { pdfPickerLauncher.launch(arrayOf("application/pdf", "image/*")) },
                         shape = RoundedCornerShape(26.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = FinWhite,
@@ -222,20 +247,49 @@ fun PaytmImportScreen(
                             modifier = Modifier.size(20.dp)
                         )
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text("Choose Paytm PDF", fontWeight = FontWeight.Bold)
+                        Text("Choose PDF / Files", fontWeight = FontWeight.Bold)
+                    }
+                    Spacer(modifier = Modifier.height(12.dp))
+                    OutlinedButton(
+                        onClick = {
+                            imagePickerLauncher.launch(
+                                androidx.activity.result.PickVisualMediaRequest(
+                                    ActivityResultContracts.PickVisualMedia.ImageOnly
+                                )
+                            )
+                        },
+                        shape = RoundedCornerShape(26.dp),
+                        border = BorderStroke(1.dp, FinBorder),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = FinTextPrimary),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(52.dp)
+                            .testTag("import_pick_images_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Image,
+                            contentDescription = null,
+                            tint = FinSkyBlue,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Choose Images / Screenshots", fontWeight = FontWeight.Bold)
                     }
                     Spacer(modifier = Modifier.height(14.dp))
                     Text(
-                        text = "Tip: In Paytm app → Balance & History → Download Statement (PDF).",
+                        text = "Tip: Select up to 10 screenshots at once. For long bank PDFs, import 1 month at a time for 100% accuracy.",
                         style = MaterialTheme.typography.labelSmall,
-                        color = FinTextTertiary
+                        color = FinTextTertiary,
+                        textAlign = TextAlign.Center
                     )
                 }
             }
 
-            PaytmImportUiState.Analyzing -> {
+            is PaytmImportUiState.Analyzing -> {
                 Column(
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 28.dp),
                     verticalArrangement = Arrangement.Center,
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
@@ -246,16 +300,26 @@ fun PaytmImportScreen(
                     )
                     Spacer(modifier = Modifier.height(20.dp))
                     Text(
-                        text = "Reading your Paytm statement...",
+                        text = importState.statusText,
                         style = MaterialTheme.typography.titleMedium,
-                        color = FinTextPrimary
+                        color = FinTextPrimary,
+                        textAlign = TextAlign.Center
                     )
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        text = "Extracting transactions & matching bank accounts",
+                        text = "Matching bank accounts, cards, wallets & duplicates",
                         style = MaterialTheme.typography.bodySmall,
-                        color = FinTextSecondary
+                        color = FinTextSecondary,
+                        textAlign = TextAlign.Center
                     )
+                    Spacer(modifier = Modifier.height(24.dp))
+                    OutlinedButton(
+                        onClick = onReset,
+                        border = BorderStroke(1.dp, FinBorder),
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) {
+                        Text("Cancel", color = FinTextSecondary)
+                    }
                 }
             }
 
@@ -275,6 +339,12 @@ fun PaytmImportScreen(
                         text = "Adding accounts & transactions...",
                         style = MaterialTheme.typography.titleMedium,
                         color = FinTextPrimary
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "Please keep this screen open for a moment",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = FinTextSecondary
                     )
                 }
             }
@@ -303,19 +373,32 @@ fun PaytmImportScreen(
                     Text(
                         text = importState.message,
                         style = MaterialTheme.typography.bodyMedium,
-                        color = FinTextSecondary
+                        color = FinTextSecondary,
+                        textAlign = TextAlign.Center
                     )
                     Spacer(modifier = Modifier.height(24.dp))
-                    Button(
+                    if (importState.canReturnToReview) {
+                        Button(
+                            onClick = onReturnToReview,
+                            shape = RoundedCornerShape(24.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = FinWhite, contentColor = FinOnWhite),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                        ) {
+                            Text("Back to review & retry", fontWeight = FontWeight.Bold)
+                        }
+                        Spacer(modifier = Modifier.height(10.dp))
+                    }
+                    OutlinedButton(
                         onClick = { pdfPickerLauncher.launch(arrayOf("application/pdf")) },
+                        border = BorderStroke(1.dp, FinBorder),
                         shape = RoundedCornerShape(24.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = FinWhite,
-                            contentColor = FinOnWhite
-                        ),
-                        modifier = Modifier.height(48.dp)
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
                     ) {
-                        Text("Try another PDF", fontWeight = FontWeight.Bold)
+                        Text("Try another PDF", color = FinTextPrimary, fontWeight = FontWeight.SemiBold)
                     }
                 }
             }
@@ -324,6 +407,7 @@ fun PaytmImportScreen(
                 val selectedCount = editableTxs.count { it.selected }
                 val totalDebit = editableTxs.filter { it.selected && it.type == TransactionType.EXPENSE }.sumOf { it.amount }
                 val totalCredit = editableTxs.filter { it.selected && it.type == TransactionType.INCOME }.sumOf { it.amount }
+                val transferCount = editableTxs.count { it.selected && it.type == TransactionType.TRANSFER }
                 val dupCount = editableTxs.count { it.isDuplicate }
                 val createAccCount = editableSuggested.count { it.shouldCreate && it.name.isNotBlank() }
 
@@ -333,11 +417,61 @@ fun PaytmImportScreen(
                     (existing + newOnes).distinct()
                 }
 
+                val filteredTxs = remember(editableTxs.toList(), activeFilter, searchQuery) {
+                    val q = searchQuery.trim().lowercase()
+                    editableTxs.filter { tx ->
+                        val filterMatch = when (activeFilter) {
+                            ImportFilter.ALL -> true
+                            ImportFilter.SELECTED -> tx.selected
+                            ImportFilter.DUPLICATES -> tx.isDuplicate
+                            ImportFilter.EXPENSES -> tx.type == TransactionType.EXPENSE
+                            ImportFilter.INCOME -> tx.type == TransactionType.INCOME
+                            ImportFilter.TRANSFERS -> tx.type == TransactionType.TRANSFER
+                        }
+                        val queryMatch = q.isEmpty() ||
+                            tx.note.lowercase().contains(q) ||
+                            tx.category.lowercase().contains(q) ||
+                            tx.resolvedAccountName.lowercase().contains(q) ||
+                            tx.resolvedToAccountName.orEmpty().lowercase().contains(q)
+                        filterMatch && queryMatch
+                    }
+                }
+
                 LazyColumn(
                     modifier = Modifier.weight(1f),
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
+                    // Warning banner (truncation / unreadable dates / self-duplicates)
+                    importState.preview.warningMessage?.let { warning ->
+                        item {
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = FinAmber.copy(alpha = 0.14f),
+                                border = BorderStroke(1.dp, FinAmber.copy(alpha = 0.45f)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalAlignment = Alignment.Top
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.WarningAmber,
+                                        contentDescription = null,
+                                        tint = FinAmber,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = warning,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = FinAmber
+                                    )
+                                }
+                            }
+                        }
+                    }
+
                     // Summary Hero
                     item {
                         Surface(
@@ -355,44 +489,32 @@ fun PaytmImportScreen(
                                 )
                                 Spacer(modifier = Modifier.height(4.dp))
                                 Text(
-                                    text = "${editableTxs.size} transactions detected" +
-                                        if (dupCount > 0) " • $dupCount possible duplicate${if (dupCount == 1) "" else "s"} unchecked" else "",
+                                    text = "${editableTxs.size} entries detected" +
+                                        if (dupCount > 0) " • $dupCount duplicate${if (dupCount == 1) "" else "s"} unchecked" else "",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = FinTextSecondary
                                 )
                                 Spacer(modifier = Modifier.height(12.dp))
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    Surface(
-                                        shape = RoundedCornerShape(14.dp),
-                                        color = FinCoralRedDim,
-                                        modifier = Modifier.weight(1f)
-                                    ) {
-                                        Column(modifier = Modifier.padding(12.dp)) {
+                                    Surface(shape = RoundedCornerShape(14.dp), color = FinCoralRedDim, modifier = Modifier.weight(1f)) {
+                                        Column(modifier = Modifier.padding(10.dp)) {
                                             Text("DEBITS", style = MaterialTheme.typography.labelSmall, color = FinCoralRed)
-                                            Text(
-                                                formatMoney(totalDebit, currencySymbol),
-                                                style = MaterialTheme.typography.titleSmall,
-                                                fontWeight = FontWeight.Bold,
-                                                color = FinTextPrimary
-                                            )
+                                            Text(formatMoney(totalDebit, currencySymbol), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = FinTextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         }
                                     }
-                                    Surface(
-                                        shape = RoundedCornerShape(14.dp),
-                                        color = FinMintGreenDim,
-                                        modifier = Modifier.weight(1f)
-                                    ) {
-                                        Column(modifier = Modifier.padding(12.dp)) {
+                                    Surface(shape = RoundedCornerShape(14.dp), color = FinMintGreenDim, modifier = Modifier.weight(1f)) {
+                                        Column(modifier = Modifier.padding(10.dp)) {
                                             Text("CREDITS", style = MaterialTheme.typography.labelSmall, color = FinMintGreen)
-                                            Text(
-                                                formatMoney(totalCredit, currencySymbol),
-                                                style = MaterialTheme.typography.titleSmall,
-                                                fontWeight = FontWeight.Bold,
-                                                color = FinTextPrimary
-                                            )
+                                            Text(formatMoney(totalCredit, currencySymbol), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = FinTextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        }
+                                    }
+                                    Surface(shape = RoundedCornerShape(14.dp), color = FinSkyBlueDim, modifier = Modifier.weight(0.7f)) {
+                                        Column(modifier = Modifier.padding(10.dp)) {
+                                            Text("TRFS", style = MaterialTheme.typography.labelSmall, color = FinSkyBlue)
+                                            Text("$transferCount", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = FinTextPrimary)
                                         }
                                     }
                                 }
@@ -403,16 +525,8 @@ fun PaytmImportScreen(
                     // Suggested accounts not yet created
                     if (editableSuggested.isNotEmpty()) {
                         item {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.padding(top = 6.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.AccountBalance,
-                                    contentDescription = null,
-                                    tint = FinAmber,
-                                    modifier = Modifier.size(18.dp)
-                                )
+                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 6.dp)) {
+                                Icon(Icons.Rounded.AccountBalance, contentDescription = null, tint = FinAmber, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text(
                                     text = "Suggested Accounts Not Created Yet (${editableSuggested.size})",
@@ -427,13 +541,13 @@ fun PaytmImportScreen(
                             val sug = editableSuggested[idx]
                             SuggestedAccountCard(
                                 suggestion = sug,
+                                existingAccounts = existingAccounts,
                                 onToggleCreate = { checked ->
-                                    editableSuggested[idx] = sug.copy(shouldCreate = checked)
+                                    editableSuggested[idx] = sug.copy(shouldCreate = checked, mapToExistingAccountId = if (checked) null else sug.mapToExistingAccountId)
                                 },
                                 onNameChange = { newName ->
                                     val oldName = sug.name
                                     editableSuggested[idx] = sug.copy(name = newName)
-                                    // Keep mapped transactions in sync
                                     for (i in editableTxs.indices) {
                                         val tx = editableTxs[i]
                                         if (tx.detectedAccountLabel == sug.originalLabel || tx.resolvedAccountName == oldName) {
@@ -444,68 +558,152 @@ fun PaytmImportScreen(
                                         }
                                     }
                                 },
-                                onTypeChange = { newType ->
-                                    editableSuggested[idx] = sug.copy(type = newType)
-                                }
-                            )
-                        }
-                    }
-
-                    // Transactions Header + Select All toggle
-                    item {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(top = 8.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = "Transactions to Import ($selectedCount/${editableTxs.size})",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = FinTextPrimary
-                            )
-                            TextButton(
-                                onClick = {
-                                    val selectAll = selectedCount < editableTxs.size
-                                    for (i in editableTxs.indices) {
-                                        editableTxs[i] = editableTxs[i].copy(selected = selectAll)
+                                onTypeChange = { newType -> editableSuggested[idx] = sug.copy(type = newType) },
+                                onMapToExisting = { targetAcc ->
+                                    if (targetAcc == null) {
+                                        editableSuggested[idx] = sug.copy(shouldCreate = true, mapToExistingAccountId = null)
+                                        for (i in editableTxs.indices) {
+                                            val tx = editableTxs[i]
+                                            if (tx.detectedAccountLabel == sug.originalLabel) {
+                                                editableTxs[i] = tx.copy(resolvedAccountId = null, resolvedAccountName = sug.name)
+                                            }
+                                            if (tx.detectedToAccountLabel == sug.originalLabel) {
+                                                editableTxs[i] = tx.copy(resolvedToAccountId = null, resolvedToAccountName = sug.name)
+                                            }
+                                        }
+                                    } else {
+                                        editableSuggested[idx] = sug.copy(shouldCreate = false, mapToExistingAccountId = targetAcc.id)
+                                        for (i in editableTxs.indices) {
+                                            val tx = editableTxs[i]
+                                            if (tx.detectedAccountLabel == sug.originalLabel) {
+                                                editableTxs[i] = tx.copy(resolvedAccountId = targetAcc.id, resolvedAccountName = targetAcc.name)
+                                            }
+                                            if (tx.detectedToAccountLabel == sug.originalLabel) {
+                                                editableTxs[i] = tx.copy(resolvedToAccountId = targetAcc.id, resolvedToAccountName = targetAcc.name)
+                                            }
+                                        }
                                     }
                                 }
+                            )
+                        }
+                    }
+
+                    // Search + Filter Chips
+                    item {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = if (selectedCount < editableTxs.size) "Select all" else "Deselect all",
-                                    color = FinSkyBlue
+                                    text = "Transactions ($selectedCount/${editableTxs.size})",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = FinTextPrimary
                                 )
+                                TextButton(
+                                    onClick = {
+                                        val selectAll = selectedCount < editableTxs.size
+                                        for (i in editableTxs.indices) {
+                                            editableTxs[i] = editableTxs[i].copy(selected = selectAll)
+                                        }
+                                    }
+                                ) {
+                                    Text(if (selectedCount < editableTxs.size) "Select all" else "Deselect all", color = FinSkyBlue)
+                                }
+                            }
+
+                            OutlinedTextField(
+                                value = searchQuery,
+                                onValueChange = { searchQuery = it },
+                                placeholder = { Text("Search merchant, category or account...", color = FinTextTertiary) },
+                                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, tint = FinTextSecondary, modifier = Modifier.size(18.dp)) },
+                                trailingIcon = {
+                                    if (searchQuery.isNotEmpty()) {
+                                        IconButton(onClick = { searchQuery = "" }) {
+                                            Icon(Icons.Rounded.Close, contentDescription = "Clear search", tint = FinTextSecondary, modifier = Modifier.size(18.dp))
+                                        }
+                                    }
+                                },
+                                singleLine = true,
+                                shape = RoundedCornerShape(16.dp),
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedBorderColor = FinSkyBlue,
+                                    unfocusedBorderColor = FinBorder,
+                                    focusedTextColor = FinTextPrimary,
+                                    unfocusedTextColor = FinTextPrimary,
+                                    focusedContainerColor = FinSurface,
+                                    unfocusedContainerColor = FinSurface
+                                ),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                ImportFilter.entries.forEach { f ->
+                                    val active = activeFilter == f
+                                    Surface(
+                                        onClick = { activeFilter = f },
+                                        shape = RoundedCornerShape(16.dp),
+                                        color = if (active) FinSkyBlueDim else FinSurfaceMuted,
+                                        border = BorderStroke(1.dp, if (active) FinSkyBlue else FinBorder),
+                                        modifier = Modifier.heightIn(min = 40.dp)
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
+                                            Text(
+                                                text = f.label,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = if (active) FinSkyBlue else FinTextSecondary
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
 
-                    items(editableTxs.size, key = { editableTxs[it].id }) { idx ->
-                        val tx = editableTxs[idx]
-                        ImportTransactionRowCard(
-                            tx = tx,
-                            currencySymbol = currencySymbol,
-                            accountChoices = availableAccountChoices,
-                            onToggle = { checked ->
-                                editableTxs[idx] = tx.copy(selected = checked)
-                            },
-                            onChangeAccount = { chosenName ->
-                                val matched = existingAccounts.firstOrNull { it.name == chosenName }
-                                editableTxs[idx] = tx.copy(
-                                    resolvedAccountId = matched?.id,
-                                    resolvedAccountName = chosenName
-                                )
-                            },
-                            onChangeToAccount = { chosenName ->
-                                val matched = existingAccounts.firstOrNull { it.name == chosenName }
-                                editableTxs[idx] = tx.copy(
-                                    resolvedToAccountId = matched?.id,
-                                    resolvedToAccountName = chosenName
-                                )
-                            }
-                        )
+                    if (filteredTxs.isEmpty()) {
+                        item {
+                            Text(
+                                text = "No transactions match this filter.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = FinTextSecondary,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp)
+                            )
+                        }
+                    } else {
+                        items(filteredTxs, key = { it.id }) { tx ->
+                            ImportTransactionRowCard(
+                                tx = tx,
+                                currencySymbol = currencySymbol,
+                                accountChoices = availableAccountChoices,
+                                onToggle = { checked ->
+                                    val i = editableTxs.indexOfFirst { it.id == tx.id }
+                                    if (i >= 0) editableTxs[i] = tx.copy(selected = checked)
+                                },
+                                onEdit = { editingTx = tx },
+                                onChangeAccount = { chosenName ->
+                                    val i = editableTxs.indexOfFirst { it.id == tx.id }
+                                    if (i >= 0) {
+                                        val matched = existingAccounts.firstOrNull { it.name == chosenName }
+                                        editableTxs[i] = tx.copy(resolvedAccountId = matched?.id, resolvedAccountName = chosenName)
+                                    }
+                                },
+                                onChangeToAccount = { chosenName ->
+                                    val i = editableTxs.indexOfFirst { it.id == tx.id }
+                                    if (i >= 0) {
+                                        val matched = existingAccounts.firstOrNull { it.name == chosenName }
+                                        editableTxs[i] = tx.copy(resolvedToAccountId = matched?.id, resolvedToAccountName = chosenName)
+                                    }
+                                }
+                            )
+                        }
                     }
 
                     item { Spacer(modifier = Modifier.height(12.dp)) }
@@ -535,16 +733,8 @@ fun PaytmImportScreen(
                             .padding(horizontal = 16.dp, vertical = 12.dp)
                     ) {
                         if (unmappedCount > 0) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.padding(bottom = 8.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.WarningAmber,
-                                    contentDescription = null,
-                                    tint = FinAmber,
-                                    modifier = Modifier.size(16.dp)
-                                )
+                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(bottom = 8.dp)) {
+                                Icon(Icons.Rounded.WarningAmber, contentDescription = null, tint = FinAmber, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(
                                     text = "$unmappedCount selected ${if (unmappedCount == 1) "entry maps" else "entries map"} to an uncreated account — it will use your default account.",
@@ -563,20 +753,13 @@ fun PaytmImportScreen(
                             },
                             enabled = selectedCount > 0,
                             shape = RoundedCornerShape(26.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = FinWhite,
-                                contentColor = FinOnWhite
-                            ),
+                            colors = ButtonDefaults.buttonColors(containerColor = FinWhite, contentColor = FinOnWhite),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(52.dp)
                                 .testTag("paytm_confirm_import_btn")
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.CheckCircle,
-                                contentDescription = null,
-                                modifier = Modifier.size(20.dp)
-                            )
+                            Icon(Icons.Rounded.CheckCircle, contentDescription = null, modifier = Modifier.size(20.dp))
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
                                 text = buildString {
@@ -591,307 +774,22 @@ fun PaytmImportScreen(
                         }
                     }
                 }
-            }
-        }
-    }
-}
 
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun SuggestedAccountCard(
-    suggestion: SuggestedNewAccount,
-    onToggleCreate: (Boolean) -> Unit,
-    onNameChange: (String) -> Unit,
-    onTypeChange: (AccountType) -> Unit
-) {
-    val typeChoices = listOf(AccountType.BANK_ACCOUNT, AccountType.WALLET, AccountType.CREDIT_CARD)
-    val tint = accountTypeColor(suggestion.type)
-
-    Surface(
-        shape = RoundedCornerShape(18.dp),
-        color = FinSurfaceElevated,
-        border = BorderStroke(
-            1.dp,
-            if (suggestion.shouldCreate) FinAmber.copy(alpha = 0.5f) else FinBorderSubtle
-        ),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column(modifier = Modifier.padding(14.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Checkbox(
-                    checked = suggestion.shouldCreate,
-                    onCheckedChange = onToggleCreate,
-                    colors = CheckboxDefaults.colors(
-                        checkedColor = FinAmber,
-                        checkmarkColor = FinOnWhite,
-                        uncheckedColor = FinTextSecondary
-                    )
-                )
-                Box(
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(tint.copy(alpha = 0.14f)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = accountTypeIcon(suggestion.type),
-                        contentDescription = null,
-                        tint = tint,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-                Spacer(modifier = Modifier.width(10.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = if (suggestion.shouldCreate) "Create new account" else "Skipped (map below)",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = if (suggestion.shouldCreate) FinTextPrimary else FinTextTertiary
-                    )
-                    Text(
-                        text = "${suggestion.transactionCount} transactions reference \"${suggestion.originalLabel}\"",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = FinTextSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                editingTx?.let { current ->
+                    EditImportTransactionDialog(
+                        tx = current,
+                        currencySymbol = currencySymbol,
+                        accountChoices = availableAccountChoices,
+                        existingAccounts = existingAccounts,
+                        onDismiss = { editingTx = null },
+                        onSave = { updated ->
+                            val i = editableTxs.indexOfFirst { it.id == updated.id }
+                            if (i >= 0) editableTxs[i] = updated
+                            editingTx = null
+                        }
                     )
                 }
             }
-            if (suggestion.shouldCreate) {
-                Spacer(modifier = Modifier.height(8.dp))
-                OutlinedTextField(
-                    value = suggestion.name,
-                    onValueChange = { if (it.length <= 50) onNameChange(it) },
-                    label = { Text("Account name") },
-                    singleLine = true,
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = FinSkyBlue,
-                        unfocusedBorderColor = FinBorder,
-                        focusedTextColor = FinTextPrimary,
-                        unfocusedTextColor = FinTextPrimary,
-                        focusedContainerColor = FinBg,
-                        unfocusedContainerColor = FinBg
-                    ),
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    typeChoices.forEach { t ->
-                        val active = suggestion.type == t
-                        Surface(
-                            onClick = { onTypeChange(t) },
-                            shape = RoundedCornerShape(16.dp),
-                            color = if (active) FinSkyBlueDim else FinSurfaceMuted,
-                            border = BorderStroke(1.dp, if (active) FinSkyBlue else FinBorder)
-                        ) {
-                            Text(
-                                text = t.label,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = if (active) FinSkyBlue else FinTextSecondary,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun ImportTransactionRowCard(
-    tx: PendingImportTransaction,
-    currencySymbol: String,
-    accountChoices: List<String>,
-    onToggle: (Boolean) -> Unit,
-    onChangeAccount: (String) -> Unit,
-    onChangeToAccount: (String) -> Unit
-) {
-    var menuExpanded by remember { mutableStateOf(false) }
-    var toMenuExpanded by remember { mutableStateOf(false) }
-    val amountColor = when (tx.type) {
-        TransactionType.EXPENSE -> FinCoralRed
-        TransactionType.INCOME -> FinMintGreen
-        else -> FinSkyBlue
-    }
-    val prefix = when (tx.type) {
-        TransactionType.EXPENSE -> "-"
-        TransactionType.INCOME -> "+"
-        else -> ""
-    }
-
-    Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = FinSurface,
-        border = BorderStroke(
-            1.dp,
-            if (tx.selected) FinBorder else FinBorderSubtle
-        ),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Checkbox(
-                checked = tx.selected,
-                onCheckedChange = onToggle,
-                colors = CheckboxDefaults.colors(
-                    checkedColor = FinWhite,
-                    checkmarkColor = FinOnWhite,
-                    uncheckedColor = FinTextSecondary
-                )
-            )
-            Box(
-                modifier = Modifier
-                    .size(36.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(categoryColor(tx.category).copy(alpha = 0.14f)),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = categoryIcon(tx.category),
-                    contentDescription = null,
-                    tint = categoryColor(tx.category),
-                    modifier = Modifier.size(18.dp)
-                )
-            }
-            Spacer(modifier = Modifier.width(10.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = tx.note,
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    color = if (tx.selected) FinTextPrimary else FinTextSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = "${formatDateFull(tx.timestampEpochMs)} • ${tx.category}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = FinTextSecondary
-                )
-                Spacer(modifier = Modifier.height(4.dp))
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Box {
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = FinSurfaceMuted,
-                            border = BorderStroke(0.5.dp, FinBorder),
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable(enabled = accountChoices.isNotEmpty()) {
-                                    menuExpanded = true
-                                }
-                        ) {
-                            Text(
-                                text = if (accountChoices.isNotEmpty()) "${tx.resolvedAccountName} ▾" else tx.resolvedAccountName,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = FinSkyBlue,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                            )
-                        }
-                        DropdownMenu(
-                            expanded = menuExpanded && accountChoices.isNotEmpty(),
-                            onDismissRequest = { menuExpanded = false },
-                            containerColor = FinSurfaceElevated
-                        ) {
-                            accountChoices.forEach { accName ->
-                                DropdownMenuItem(
-                                    text = { Text(accName, color = FinTextPrimary) },
-                                    onClick = {
-                                        onChangeAccount(accName)
-                                        menuExpanded = false
-                                    }
-                                )
-                            }
-                        }
-                    }
-                    if (tx.type == TransactionType.TRANSFER) {
-                        Text(
-                            text = "→",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = FinTextSecondary,
-                            modifier = Modifier.align(Alignment.CenterVertically)
-                        )
-                        Box {
-                            Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = FinSurfaceMuted,
-                                border = BorderStroke(0.5.dp, FinBorder),
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .clickable(enabled = accountChoices.isNotEmpty()) {
-                                        toMenuExpanded = true
-                                    }
-                            ) {
-                                val toLabel = tx.resolvedToAccountName?.ifBlank { "Select" } ?: "Select"
-                                Text(
-                                    text = if (accountChoices.isNotEmpty()) "$toLabel ▾" else toLabel,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = FinSkyBlue,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                                )
-                            }
-                            DropdownMenu(
-                                expanded = toMenuExpanded && accountChoices.isNotEmpty(),
-                                onDismissRequest = { toMenuExpanded = false },
-                                containerColor = FinSurfaceElevated
-                            ) {
-                                accountChoices.forEach { accName ->
-                                    DropdownMenuItem(
-                                        text = { Text(accName, color = FinTextPrimary) },
-                                        onClick = {
-                                            onChangeToAccount(accName)
-                                            toMenuExpanded = false
-                                        }
-                                    )
-                                }
-                            }
-                        }
-                    }
-                    if (tx.isDuplicate) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.align(Alignment.CenterVertically)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.WarningAmber,
-                                contentDescription = "Possible duplicate",
-                                tint = FinAmber,
-                                modifier = Modifier.size(12.dp)
-                            )
-                            Spacer(modifier = Modifier.width(3.dp))
-                            Text(
-                                text = "Duplicate?",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = FinAmber
-                            )
-                        }
-                    }
-                }
-            }
-            Spacer(modifier = Modifier.width(8.dp))
-            Text(
-                text = "$prefix${formatMoney(tx.amount, currencySymbol)}",
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.Bold,
-                color = amountColor,
-                modifier = Modifier.padding(end = 6.dp)
-            )
         }
     }
 }

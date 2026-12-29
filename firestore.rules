@@ -41,7 +41,7 @@ service cloud.firestore {
     function isValidAccount(data) {
       return data.userId is string && data.userId == request.auth.uid &&
              data.name is string && data.name.size() >= 1 && data.name.size() <= 50 &&
-             data.type is string && data.type in ['CASH', 'BANK_ACCOUNT', 'WALLET', 'CREDIT_CARD', 'LOAN', 'BORROWED', 'LENT'] &&
+             data.type is string && data.type in ['CASH', 'BANK_ACCOUNT', 'WALLET', 'CREDIT_CARD', 'CREDIT_LINE', 'LOAN', 'BORROWED', 'LENT'] &&
              data.balance is number && data.balance >= -1000000000 && data.balance <= 1000000000 &&
              data.initialBalance is number && data.initialBalance >= -1000000000 && data.initialBalance <= 1000000000 &&
              data.linkedPaymentModes is list && data.linkedPaymentModes.size() <= 10 &&
@@ -98,11 +98,32 @@ service cloud.firestore {
              (!('toAccountName' in data) || (data.toAccountName is string && data.toAccountName.size() >= 1 && data.toAccountName.size() <= 50)) &&
              (!('paymentModeLabel' in data) || (data.paymentModeLabel is string && data.paymentModeLabel.size() <= 40)) &&
              (!('note' in data) || (data.note is string && data.note.size() <= 300)) &&
-             data.tags is list && data.tags.size() <= 10 &&
-             (data.tags.size() == 0 || data.tags[0] is string) &&
+             (!('tags' in data) || (data.tags is list && data.tags.size() <= 10 && (data.tags.size() == 0 || data.tags[0] is string))) &&
              (!('attachmentUri' in data) || (data.attachmentUri is string && data.attachmentUri.size() <= 500)) &&
              (!('adjustmentDirection' in data) || (data.adjustmentDirection is string && data.adjustmentDirection in ['CREDIT', 'DEBIT'])) &&
+             (!('recurringId' in data) || (data.recurringId is string && isValidId(data.recurringId))) &&
              data.timestampEpochMs is int && data.timestampEpochMs > 0;
+    }
+
+    function isValidRecurringTransaction(data) {
+      return data.userId is string && data.userId == request.auth.uid &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 60 &&
+             data.type is string && data.type in ['EXPENSE', 'INCOME', 'TRANSFER'] &&
+             data.amount is number && data.amount > 0 && data.amount <= 100000000 &&
+             data.category is string && data.category.size() >= 1 && data.category.size() <= 40 &&
+             data.accountId is string && isValidId(data.accountId) &&
+             data.accountName is string && data.accountName.size() >= 1 && data.accountName.size() <= 50 &&
+             (!('toAccountId' in data) || (data.toAccountId is string && isValidId(data.toAccountId))) &&
+             (!('toAccountName' in data) || (data.toAccountName is string && data.toAccountName.size() >= 1 && data.toAccountName.size() <= 50)) &&
+             data.frequency is string && data.frequency in ['DAILY', 'WEEKLY', 'MONTHLY', 'QUARTERLY', 'YEARLY'] &&
+             data.startTimestampMs is int && data.startTimestampMs > 0 &&
+             data.nextDueTimestampMs is int && data.nextDueTimestampMs > 0 &&
+             (!('dayOfMonth' in data) || (data.dayOfMonth is int && data.dayOfMonth >= 1 && data.dayOfMonth <= 31)) &&
+             (!('lastPostedTimestampMs' in data) || (data.lastPostedTimestampMs is int && data.lastPostedTimestampMs > 0)) &&
+             data.active is bool &&
+             data.autoPost is bool &&
+             (!('note' in data) || (data.note is string && data.note.size() <= 300)) &&
+             data.occurrencesPosted is int && data.occurrencesPosted >= 0 && data.occurrencesPosted <= 100000;
     }
 
     match /users/{userId} {
@@ -206,8 +227,8 @@ service cloud.firestore {
 
         allow create: if isOwner(userId) &&
                          isValidId(transactionId) &&
-                         incoming().keys().hasAll(['userId', 'type', 'amount', 'category', 'accountId', 'accountName', 'tags', 'timestampEpochMs', 'createdAt', 'updatedAt']) &&
-                         incoming().keys().hasOnly(['userId', 'type', 'amount', 'category', 'accountId', 'accountName', 'toAccountId', 'toAccountName', 'paymentModeLabel', 'note', 'tags', 'attachmentUri', 'adjustmentDirection', 'timestampEpochMs', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasAll(['userId', 'type', 'amount', 'category', 'accountId', 'accountName', 'timestampEpochMs', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'type', 'amount', 'category', 'accountId', 'accountName', 'toAccountId', 'toAccountName', 'paymentModeLabel', 'note', 'tags', 'attachmentUri', 'adjustmentDirection', 'recurringId', 'timestampEpochMs', 'createdAt', 'updatedAt']) &&
                          isValidServerTimestamp(incoming().createdAt) &&
                          isValidServerTimestamp(incoming().updatedAt) &&
                          isValidTransaction(incoming()) &&
@@ -220,9 +241,36 @@ service cloud.firestore {
                          incoming().userId == existing().userId &&
                          incoming().createdAt == existing().createdAt &&
                          isValidServerTimestamp(incoming().updatedAt) &&
-                         incoming().diff(existing()).affectedKeys().hasOnly(['type', 'amount', 'category', 'accountId', 'accountName', 'toAccountId', 'toAccountName', 'paymentModeLabel', 'note', 'tags', 'attachmentUri', 'adjustmentDirection', 'timestampEpochMs', 'updatedAt']);
+                         incoming().diff(existing()).affectedKeys().hasOnly(['type', 'amount', 'category', 'accountId', 'accountName', 'toAccountId', 'toAccountName', 'paymentModeLabel', 'note', 'tags', 'attachmentUri', 'adjustmentDirection', 'recurringId', 'timestampEpochMs', 'updatedAt']);
 
         allow delete: if isOwner(userId) && isValidId(transactionId);
+      }
+
+      match /recurring/{recurringId} {
+        allow get: if isOwner(userId) && isValidId(recurringId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(recurringId) &&
+                         incoming().keys().hasAll(['userId', 'title', 'type', 'amount', 'category', 'accountId', 'accountName', 'frequency', 'startTimestampMs', 'nextDueTimestampMs', 'active', 'autoPost', 'occurrencesPosted', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'title', 'type', 'amount', 'category', 'accountId', 'accountName', 'toAccountId', 'toAccountName', 'frequency', 'startTimestampMs', 'nextDueTimestampMs', 'dayOfMonth', 'lastPostedTimestampMs', 'active', 'autoPost', 'note', 'occurrencesPosted', 'createdAt', 'updatedAt']) &&
+                         isValidServerTimestamp(incoming().createdAt) &&
+                         isValidServerTimestamp(incoming().updatedAt) &&
+                         isValidRecurringTransaction(incoming()) &&
+                         exists(/databases/$(database)/documents/users/$(userId)/accounts/$(incoming().accountId)) &&
+                         (!('toAccountId' in incoming()) || exists(/databases/$(database)/documents/users/$(userId)/accounts/$(incoming().toAccountId)));
+
+        allow update: if isOwner(userId) &&
+                         isValidId(recurringId) &&
+                         isValidRecurringTransaction(incoming()) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         isValidServerTimestamp(incoming().updatedAt) &&
+                         exists(/databases/$(database)/documents/users/$(userId)/accounts/$(incoming().accountId)) &&
+                         (!('toAccountId' in incoming()) || exists(/databases/$(database)/documents/users/$(userId)/accounts/$(incoming().toAccountId))) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['title', 'type', 'amount', 'category', 'accountId', 'accountName', 'toAccountId', 'toAccountName', 'frequency', 'startTimestampMs', 'nextDueTimestampMs', 'dayOfMonth', 'lastPostedTimestampMs', 'active', 'autoPost', 'note', 'occurrencesPosted', 'updatedAt']);
+
+        allow delete: if isOwner(userId) && isValidId(recurringId);
       }
     }
   }

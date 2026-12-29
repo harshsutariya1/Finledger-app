@@ -40,6 +40,7 @@ class FinLedgerRepository(private val db: FirebaseFirestore) {
     private fun transactionsCol(uid: String) = userDoc(uid).collection("transactions")
     private fun emisCol(uid: String) = userDoc(uid).collection("emis")
     private fun billsCol(uid: String) = userDoc(uid).collection("bills")
+    private fun recurringCol(uid: String) = userDoc(uid).collection("recurring")
 
     fun observeUserProfile(): Flow<UserProfile?> = flow {
         val uid = requireUserId()
@@ -150,6 +151,33 @@ class FinLedgerRepository(private val db: FirebaseFirestore) {
                 .snapshots()
                 .map { snapshot ->
                     snapshot.toObjects(CreditCardBill::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val toLog = firestoreError ?: (error as? Exception)
+                    if (toLog != null && auth.currentUser?.uid == uid) {
+                        handleFirestoreError(toLog, OperationType.LIST, path)
+                    }
+                    throw error
+                }
+        )
+    }
+
+    fun observeRecurringTransactions(): Flow<List<RecurringTransaction>> = flow {
+        val uid = requireUserId()
+        val path = "users/$uid/recurring"
+        emitAll(
+            recurringCol(uid).snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(RecurringTransaction::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .sortedWith(
+                            compareBy<RecurringTransaction> { if (it.active) 0 else 1 }
+                                .thenBy { it.nextDueTimestampMs }
+                                .thenBy { it.title.lowercase() }
+                        )
                 }
                 .catch { error ->
                     val firestoreError = generateSequence(error) { it.cause }
@@ -329,8 +357,7 @@ class FinLedgerRepository(private val db: FirebaseFirestore) {
                         "toAccountName" to tx.toAccountName?.takeIf { it.isNotBlank() }?.take(50),
                         "paymentModeLabel" to tx.paymentModeLabel?.takeIf { it.isNotBlank() }?.take(40),
                         "note" to tx.note?.takeIf { it.isNotBlank() }?.take(300),
-                        "tags" to tx.tags.take(10),
-                        "attachmentUri" to tx.attachmentUri?.takeIf { it.isNotBlank() }?.take(500),
+                        "attachmentUri" to tx.attachmentUri?.trim()?.takeIf { isSafeLocalAttachmentUri(it) },
                         "adjustmentDirection" to tx.adjustmentDirection?.takeIf { it == "CREDIT" || it == "DEBIT" },
                         "timestampEpochMs" to tx.timestampEpochMs.coerceAtLeast(1L),
                         "createdAt" to FieldValue.serverTimestamp(),
@@ -398,6 +425,44 @@ class FinLedgerRepository(private val db: FirebaseFirestore) {
                         "updatedAt" to FieldValue.serverTimestamp()
                     ).filterValues { it != null }
                     batch.set(billsCol(uid).document(b.id), payload)
+                }
+                batch.commit().await()
+            }
+
+            // Migrate recurring transaction rules referencing valid committed accounts
+            val validRecurring = snapshot.recurringTransactions.filter { r ->
+                r.accountId in validAccountIds &&
+                    (r.toAccountId.isNullOrBlank() || r.toAccountId in validAccountIds) &&
+                    r.amount > 0.0 &&
+                    r.transactionType != TransactionType.ADJUSTMENT
+            }
+            path = recurringCol(uid).path
+            for (chunk in validRecurring.chunked(400)) {
+                val batch = db.batch()
+                chunk.forEach { r ->
+                    val payload = mapOf<String, Any?>(
+                        "userId" to uid,
+                        "title" to r.title.trim().ifEmpty { "Recurring" }.take(60),
+                        "type" to r.transactionType.name,
+                        "amount" to r.amount.coerceIn(0.01, 100_000_000.0),
+                        "category" to r.category.trim().ifEmpty { "Subscriptions" }.take(40),
+                        "accountId" to r.accountId,
+                        "accountName" to r.accountName.trim().ifEmpty { "Cash" }.take(50),
+                        "toAccountId" to r.toAccountId?.takeIf { it.isNotBlank() },
+                        "toAccountName" to r.toAccountName?.takeIf { it.isNotBlank() }?.take(50),
+                        "frequency" to r.recurringFrequency.name,
+                        "startTimestampMs" to r.startTimestampMs.coerceAtLeast(1L),
+                        "nextDueTimestampMs" to r.nextDueTimestampMs.coerceAtLeast(1L),
+                        "dayOfMonth" to r.dayOfMonth?.takeIf { it in 1..31 },
+                        "lastPostedTimestampMs" to r.lastPostedTimestampMs?.takeIf { it > 0L },
+                        "active" to r.active,
+                        "autoPost" to r.autoPost,
+                        "note" to r.note?.trim()?.takeIf { it.isNotEmpty() }?.take(300),
+                        "occurrencesPosted" to r.occurrencesPosted.coerceIn(0, 100_000),
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    ).filterValues { it != null }
+                    batch.set(recurringCol(uid).document(r.id), payload)
                 }
                 batch.commit().await()
             }
@@ -532,6 +597,7 @@ class FinLedgerRepository(private val db: FirebaseFirestore) {
 
             val docRef = accountsCol(uid).document(accountId)
             path = docRef.path
+            val previousName = docRef.get().await().getString("name").orEmpty()
             val updates = mutableMapOf<String, Any>(
                 "name" to trimmedName,
                 "type" to type.name,
@@ -544,6 +610,34 @@ class FinLedgerRepository(private val db: FirebaseFirestore) {
             updates["emiAmount"] = cleanEmiAmount ?: FieldValue.delete()
             updates["counterparty"] = cleanCounterparty ?: FieldValue.delete()
             docRef.update(updates).await()
+
+            // Propagate renamed account name to linked transactions, EMIs, and bills
+            if (previousName != trimmedName) {
+                val pendingUpdates = mutableListOf<Pair<com.google.firebase.firestore.DocumentReference, Map<String, Any>>>()
+                transactionsCol(uid).whereEqualTo("accountId", accountId).get().await().documents.forEach { doc ->
+                    pendingUpdates.add(doc.reference to mapOf("accountName" to trimmedName, "updatedAt" to FieldValue.serverTimestamp()))
+                }
+                transactionsCol(uid).whereEqualTo("toAccountId", accountId).get().await().documents.forEach { doc ->
+                    pendingUpdates.add(doc.reference to mapOf("toAccountName" to trimmedName, "updatedAt" to FieldValue.serverTimestamp()))
+                }
+                emisCol(uid).whereEqualTo("accountId", accountId).get().await().documents.forEach { doc ->
+                    pendingUpdates.add(doc.reference to mapOf("accountName" to trimmedName, "updatedAt" to FieldValue.serverTimestamp()))
+                }
+                billsCol(uid).whereEqualTo("accountId", accountId).get().await().documents.forEach { doc ->
+                    pendingUpdates.add(doc.reference to mapOf("accountName" to trimmedName, "updatedAt" to FieldValue.serverTimestamp()))
+                }
+                recurringCol(uid).whereEqualTo("accountId", accountId).get().await().documents.forEach { doc ->
+                    pendingUpdates.add(doc.reference to mapOf("accountName" to trimmedName, "updatedAt" to FieldValue.serverTimestamp()))
+                }
+                recurringCol(uid).whereEqualTo("toAccountId", accountId).get().await().documents.forEach { doc ->
+                    pendingUpdates.add(doc.reference to mapOf("toAccountName" to trimmedName, "updatedAt" to FieldValue.serverTimestamp()))
+                }
+                for (chunk in pendingUpdates.chunked(400)) {
+                    val batch = db.batch()
+                    chunk.forEach { (ref, map) -> batch.update(ref, map) }
+                    batch.commit().await()
+                }
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -580,7 +674,6 @@ class FinLedgerRepository(private val db: FirebaseFirestore) {
                 "accountId" to account.id,
                 "accountName" to account.name.take(50),
                 "note" to cleanNote,
-                "tags" to emptyList<String>(),
                 "adjustmentDirection" to direction.name,
                 "timestampEpochMs" to System.currentTimeMillis(),
                 "createdAt" to FieldValue.serverTimestamp(),
@@ -613,7 +706,127 @@ class FinLedgerRepository(private val db: FirebaseFirestore) {
             require(accountId.isNotBlank()) { "Account ID must not be blank." }
             val docRef = accountsCol(uid).document(accountId)
             path = docRef.path
-            docRef.delete().await()
+
+            val srcTxDocs = transactionsCol(uid).whereEqualTo("accountId", accountId).get().await().documents
+            val dstTxDocs = transactionsCol(uid).whereEqualTo("toAccountId", accountId).get().await().documents
+            val allLinkedTxs = (srcTxDocs + dstTxDocs).distinctBy { it.id }
+
+            val survivingDeltas = mutableMapOf<String, Double>()
+            allLinkedTxs.forEach { doc ->
+                val type = doc.getString("type")
+                val amt = doc.getDouble("amount") ?: 0.0
+                if (type == TransactionType.TRANSFER.name && amt.isFinite() && amt > 0.0) {
+                    val srcId = doc.getString("accountId").orEmpty()
+                    val dstId = doc.getString("toAccountId").orEmpty()
+                    if (srcId == accountId && dstId.isNotBlank() && dstId != accountId) {
+                        survivingDeltas[dstId] = (survivingDeltas[dstId] ?: 0.0) - amt
+                    } else if (dstId == accountId && srcId.isNotBlank() && srcId != accountId) {
+                        survivingDeltas[srcId] = (survivingDeltas[srcId] ?: 0.0) + amt
+                    }
+                }
+            }
+
+            val emiDocs = emisCol(uid).whereEqualTo("accountId", accountId).get().await().documents
+            val billDocs = billsCol(uid).whereEqualTo("accountId", accountId).get().await().documents
+            val recSrcDocs = recurringCol(uid).whereEqualTo("accountId", accountId).get().await().documents
+            val recDstDocs = recurringCol(uid).whereEqualTo("toAccountId", accountId).get().await().documents
+
+            val deleteRefs = buildList {
+                allLinkedTxs.forEach { add(it.reference) }
+                emiDocs.forEach { add(it.reference) }
+                billDocs.forEach { add(it.reference) }
+                (recSrcDocs + recDstDocs).distinctBy { it.id }.forEach { add(it.reference) }
+            }
+
+            // First reverse surviving transfer balances safely if those accounts still exist
+            val validAdjustments = survivingDeltas.entries.filter { abs(it.value) > 0.0001 && it.value.isFinite() }
+                .mapNotNull { (accId, delta) ->
+                    val ref = accountsCol(uid).document(accId)
+                    if (ref.get().await().exists()) ref to delta else null
+                }
+
+            for (chunk in deleteRefs.chunked(400)) {
+                val batch = db.batch()
+                chunk.forEach { batch.delete(it) }
+                batch.commit().await()
+            }
+
+            val finalBatch = db.batch()
+            validAdjustments.forEach { (ref, delta) ->
+                finalBatch.update(
+                    ref,
+                    mapOf("balance" to FieldValue.increment(delta), "updatedAt" to FieldValue.serverTimestamp())
+                )
+            }
+            finalBatch.delete(docRef)
+            finalBatch.commit().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun resetAllAndStartFresh(): Result<Unit> {
+        var path = "users/${auth.currentUser?.uid ?: "unauthenticated"}"
+        return try {
+            val uid = requireUserId()
+            val txRefs = transactionsCol(uid).get().await().documents.map { it.reference }
+            val emiRefs = emisCol(uid).get().await().documents.map { it.reference }
+            val billRefs = billsCol(uid).get().await().documents.map { it.reference }
+            val recRefs = recurringCol(uid).get().await().documents.map { it.reference }
+            val accRefs = accountsCol(uid).get().await().documents.map { it.reference }
+
+            val allRefs = txRefs + emiRefs + billRefs + recRefs + accRefs
+            for (chunk in allRefs.chunked(400)) {
+                val batch = db.batch()
+                chunk.forEach { batch.delete(it) }
+                batch.commit().await()
+            }
+
+            // Reset user budget/visibility and seed a fresh Cash account so the app is ready immediately
+            val freshCashRef = accountsCol(uid).document()
+            val batch = db.batch()
+            val profileDoc = userDoc(uid)
+            val profileSnap = profileDoc.get().await()
+            if (profileSnap.exists()) {
+                batch.update(
+                    profileDoc,
+                    mapOf(
+                        "showBalance" to true,
+                        "monthlyBudget" to 0.0,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            } else {
+                batch.set(
+                    profileDoc,
+                    mapOf(
+                        "userId" to uid,
+                        "currencySymbol" to "₹",
+                        "showBalance" to true,
+                        "monthlyBudget" to 0.0,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
+            batch.set(
+                freshCashRef,
+                mapOf(
+                    "userId" to uid,
+                    "name" to "Cash",
+                    "type" to AccountType.CASH.name,
+                    "balance" to 0.0,
+                    "initialBalance" to 0.0,
+                    "linkedPaymentModes" to emptyList<String>(),
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            batch.commit().await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -631,7 +844,6 @@ class FinLedgerRepository(private val db: FirebaseFirestore) {
         destinationAccount: Account? = null,
         paymentModeLabel: String? = null,
         note: String? = null,
-        tags: List<String> = emptyList(),
         attachmentUri: String? = null,
         timestampEpochMs: Long = System.currentTimeMillis()
     ): Result<String> {
@@ -662,8 +874,7 @@ class FinLedgerRepository(private val db: FirebaseFirestore) {
 
             val cleanNote = note?.trim()?.takeIf { it.isNotEmpty() }?.take(300)
             val cleanMode = paymentModeLabel?.trim()?.takeIf { it.isNotEmpty() }?.take(40)
-            val cleanAttachment = attachmentUri?.trim()?.takeIf { it.isNotEmpty() }?.take(500)
-            val cleanTags = tags.map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(10)
+            val cleanAttachment = attachmentUri?.trim()?.takeIf { isSafeLocalAttachmentUri(it) }
 
             val txRef = transactionsCol(uid).document()
             path = txRef.path
@@ -679,7 +890,6 @@ class FinLedgerRepository(private val db: FirebaseFirestore) {
                 "toAccountName" to if (type == TransactionType.TRANSFER) destinationAccount?.name?.take(50) else null,
                 "paymentModeLabel" to cleanMode,
                 "note" to cleanNote,
-                "tags" to cleanTags,
                 "attachmentUri" to cleanAttachment,
                 "timestampEpochMs" to timestampEpochMs.coerceAtLeast(1L),
                 "createdAt" to FieldValue.serverTimestamp(),
@@ -748,7 +958,6 @@ class FinLedgerRepository(private val db: FirebaseFirestore) {
         destinationAccount: Account? = null,
         paymentModeLabel: String? = null,
         note: String? = null,
-        tags: List<String> = emptyList(),
         attachmentUri: String? = null,
         timestampEpochMs: Long = oldTx.timestampEpochMs
     ): Result<Unit> {
@@ -777,11 +986,19 @@ class FinLedgerRepository(private val db: FirebaseFirestore) {
             }.take(40)
             val cleanNote = note?.trim()?.takeIf { it.isNotEmpty() }?.take(300)
             val cleanMode = paymentModeLabel?.trim()?.takeIf { it.isNotEmpty() }?.take(40)
-            val cleanAttachment = attachmentUri?.trim()?.takeIf { it.isNotEmpty() }?.take(500)
-            val cleanTags = tags.map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(10)
+            val cleanAttachment = attachmentUri?.trim()?.takeIf { isSafeLocalAttachmentUri(it) }
 
             val txRef = transactionsCol(uid).document(oldTx.id)
             path = txRef.path
+            val storedSnap = txRef.get().await()
+            if (!storedSnap.exists()) {
+                return Result.failure(IllegalStateException("This transaction was already deleted."))
+            }
+            val storedType = TransactionType.fromRaw(storedSnap.getString("type"))
+            val storedAmount = storedSnap.getDouble("amount") ?: oldTx.amount
+            val storedAccountId = storedSnap.getString("accountId").orEmpty()
+            val storedToAccountId = storedSnap.getString("toAccountId")?.takeIf { it.isNotBlank() }
+            val storedAdjDir = storedSnap.getString("adjustmentDirection")
 
             val updates = mutableMapOf<String, Any>(
                 "type" to type.name,
@@ -789,7 +1006,6 @@ class FinLedgerRepository(private val db: FirebaseFirestore) {
                 "category" to cleanCategory,
                 "accountId" to sourceAccount.id,
                 "accountName" to sourceAccount.name.take(50),
-                "tags" to cleanTags,
                 "timestampEpochMs" to timestampEpochMs.coerceAtLeast(1L),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
@@ -798,25 +1014,26 @@ class FinLedgerRepository(private val db: FirebaseFirestore) {
             updates["paymentModeLabel"] = cleanMode ?: FieldValue.delete()
             updates["note"] = cleanNote ?: FieldValue.delete()
             updates["attachmentUri"] = cleanAttachment ?: FieldValue.delete()
-            updates["adjustmentDirection"] = if (type == TransactionType.ADJUSTMENT && !oldTx.adjustmentDirection.isNullOrBlank()) {
-                oldTx.adjustmentDirection
+            updates["adjustmentDirection"] = if (type == TransactionType.ADJUSTMENT && !storedAdjDir.isNullOrBlank()) {
+                storedAdjDir
             } else FieldValue.delete()
 
             val deltas = mutableMapOf<String, Double>()
-            // Reverse old transaction
-            if (oldTx.accountId.isNotBlank()) {
-                when (oldTx.transactionType) {
-                    TransactionType.EXPENSE -> deltas[oldTx.accountId] = (deltas[oldTx.accountId] ?: 0.0) + oldTx.amount
-                    TransactionType.INCOME -> deltas[oldTx.accountId] = (deltas[oldTx.accountId] ?: 0.0) - oldTx.amount
+            // Reverse actual stored transaction
+            if (storedAccountId.isNotBlank() && storedAmount.isFinite()) {
+                when (storedType) {
+                    TransactionType.EXPENSE -> deltas[storedAccountId] = (deltas[storedAccountId] ?: 0.0) + storedAmount
+                    TransactionType.INCOME -> deltas[storedAccountId] = (deltas[storedAccountId] ?: 0.0) - storedAmount
                     TransactionType.TRANSFER -> {
-                        deltas[oldTx.accountId] = (deltas[oldTx.accountId] ?: 0.0) + oldTx.amount
-                        oldTx.toAccountId?.takeIf { it.isNotBlank() }?.let { dstId ->
-                            deltas[dstId] = (deltas[dstId] ?: 0.0) - oldTx.amount
+                        deltas[storedAccountId] = (deltas[storedAccountId] ?: 0.0) + storedAmount
+                        storedToAccountId?.let { dstId ->
+                            deltas[dstId] = (deltas[dstId] ?: 0.0) - storedAmount
                         }
                     }
                     TransactionType.ADJUSTMENT -> {
-                        val reverse = if (oldTx.isCreditEntry) -oldTx.amount else oldTx.amount
-                        deltas[oldTx.accountId] = (deltas[oldTx.accountId] ?: 0.0) + reverse
+                        val isOldCredit = AdjustmentDirection.fromRaw(storedAdjDir) == AdjustmentDirection.CREDIT
+                        val reverse = if (isOldCredit) -storedAmount else storedAmount
+                        deltas[storedAccountId] = (deltas[storedAccountId] ?: 0.0) + reverse
                     }
                 }
             }
@@ -830,7 +1047,7 @@ class FinLedgerRepository(private val db: FirebaseFirestore) {
                     deltas[dstId] = (deltas[dstId] ?: 0.0) + amount
                 }
                 TransactionType.ADJUSTMENT -> {
-                    val isCredit = AdjustmentDirection.fromRaw(oldTx.adjustmentDirection) == AdjustmentDirection.CREDIT
+                    val isCredit = AdjustmentDirection.fromRaw(storedAdjDir) == AdjustmentDirection.CREDIT
                     deltas[sourceAccount.id] = (deltas[sourceAccount.id] ?: 0.0) + if (isCredit) amount else -amount
                 }
             }
@@ -891,7 +1108,10 @@ class FinLedgerRepository(private val db: FirebaseFirestore) {
                     val docRef = accountsCol(uid).document()
                     val modes = when (accType) {
                         AccountType.CREDIT_CARD -> listOf("Credit Card")
+                        AccountType.CREDIT_LINE -> listOf("Credit Line", "EMI")
+                        AccountType.LOAN -> listOf("EMI", "Autopay")
                         AccountType.WALLET -> listOf("Wallet Transfer", "UPI")
+                        AccountType.CASH -> listOf("Cash")
                         else -> listOf("UPI")
                     }
                     batch.set(
@@ -927,12 +1147,15 @@ class FinLedgerRepository(private val db: FirebaseFirestore) {
                 return Result.failure(IllegalStateException("Please create at least one account before importing."))
             }
 
-            val balDeltas = mutableMapOf<String, Double>()
             path = transactionsCol(uid).path
             var importedTxs = 0
 
-            for (chunk in entries.chunked(400)) {
+            // Chunk conservatively so transactions + per-account balance updates stay well under 500 ops/batch
+            for (chunk in entries.chunked(300)) {
                 val batch = db.batch()
+                val chunkDeltas = mutableMapOf<String, Double>()
+                var chunkTxCount = 0
+
                 chunk.forEach { entry ->
                     val src = byName[entry.resolvedAccountName.lowercase().trim()]
                         ?: allAccounts.firstOrNull { it.id == entry.resolvedAccountId }
@@ -951,11 +1174,11 @@ class FinLedgerRepository(private val db: FirebaseFirestore) {
                     if (!entry.amount.isFinite() || entry.amount <= 0.0) return@forEach
                     val amount = entry.amount.coerceIn(0.01, 100_000_000.0)
                     when (effectiveType) {
-                        TransactionType.EXPENSE -> balDeltas[src.id] = (balDeltas[src.id] ?: 0.0) - amount
-                        TransactionType.INCOME -> balDeltas[src.id] = (balDeltas[src.id] ?: 0.0) + amount
+                        TransactionType.EXPENSE -> chunkDeltas[src.id] = (chunkDeltas[src.id] ?: 0.0) - amount
+                        TransactionType.INCOME -> chunkDeltas[src.id] = (chunkDeltas[src.id] ?: 0.0) + amount
                         TransactionType.TRANSFER -> {
-                            balDeltas[src.id] = (balDeltas[src.id] ?: 0.0) - amount
-                            if (dst != null) balDeltas[dst.id] = (balDeltas[dst.id] ?: 0.0) + amount
+                            chunkDeltas[src.id] = (chunkDeltas[src.id] ?: 0.0) - amount
+                            if (dst != null) chunkDeltas[dst.id] = (chunkDeltas[dst.id] ?: 0.0) + amount
                         }
                         TransactionType.ADJUSTMENT -> Unit
                     }
@@ -972,31 +1195,28 @@ class FinLedgerRepository(private val db: FirebaseFirestore) {
                         "toAccountName" to dst?.name?.take(50),
                         "paymentModeLabel" to entry.paymentMode?.trim()?.takeIf { it.isNotEmpty() }?.take(40),
                         "note" to entry.note.trim().takeIf { it.isNotEmpty() }?.take(300),
-                        "tags" to (entry.tags + "paytm-import").map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(10),
                         "timestampEpochMs" to entry.timestampEpochMs.coerceAtLeast(1L),
                         "createdAt" to FieldValue.serverTimestamp(),
                         "updatedAt" to FieldValue.serverTimestamp()
                     ).filterValues { it != null }
                     batch.set(txRef, payload)
-                    importedTxs++
+                    chunkTxCount++
                 }
-                batch.commit().await()
-            }
 
-            if (balDeltas.isNotEmpty()) {
-                val deltaList = balDeltas.entries.filter { abs(it.value) > 0.0001 }
-                for (chunk in deltaList.chunked(400)) {
-                    val batch = db.batch()
-                    chunk.forEach { (accId, delta) ->
-                        batch.update(
-                            accountsCol(uid).document(accId),
-                            mapOf(
-                                "balance" to FieldValue.increment(delta),
-                                "updatedAt" to FieldValue.serverTimestamp()
-                            )
+                // Commit balance increments atomically with this chunk's transactions
+                chunkDeltas.entries.filter { abs(it.value) > 0.0001 }.forEach { (accId, delta) ->
+                    batch.update(
+                        accountsCol(uid).document(accId),
+                        mapOf(
+                            "balance" to FieldValue.increment(delta),
+                            "updatedAt" to FieldValue.serverTimestamp()
                         )
-                    }
+                    )
+                }
+
+                if (chunkTxCount > 0) {
                     batch.commit().await()
+                    importedTxs += chunkTxCount
                 }
             }
 
@@ -1017,23 +1237,34 @@ class FinLedgerRepository(private val db: FirebaseFirestore) {
             val txRef = transactionsCol(uid).document(tx.id)
             path = txRef.path
 
+            val storedSnap = txRef.get().await()
+            if (!storedSnap.exists()) {
+                return Result.success(Unit) // Already deleted; prevent double balance reversal
+            }
+            val storedType = TransactionType.fromRaw(storedSnap.getString("type"))
+            val storedAmount = storedSnap.getDouble("amount") ?: 0.0
+            val storedAccountId = storedSnap.getString("accountId").orEmpty()
+            val storedToAccountId = storedSnap.getString("toAccountId")?.takeIf { it.isNotBlank() }
+            val storedAdjDir = storedSnap.getString("adjustmentDirection")
+
             val batch = db.batch()
             batch.delete(txRef)
 
             val reverseDeltas = mutableMapOf<String, Double>()
-            if (tx.accountId.isNotBlank() && tx.amount.isFinite()) {
-                when (tx.transactionType) {
-                    TransactionType.EXPENSE -> reverseDeltas[tx.accountId] = tx.amount
-                    TransactionType.INCOME -> reverseDeltas[tx.accountId] = -tx.amount
+            if (storedAccountId.isNotBlank() && storedAmount.isFinite() && storedAmount > 0.0) {
+                when (storedType) {
+                    TransactionType.EXPENSE -> reverseDeltas[storedAccountId] = storedAmount
+                    TransactionType.INCOME -> reverseDeltas[storedAccountId] = -storedAmount
                     TransactionType.TRANSFER -> {
-                        reverseDeltas[tx.accountId] = (reverseDeltas[tx.accountId] ?: 0.0) + tx.amount
-                        tx.toAccountId?.takeIf { it.isNotBlank() }?.let { dstId ->
-                            reverseDeltas[dstId] = (reverseDeltas[dstId] ?: 0.0) - tx.amount
+                        reverseDeltas[storedAccountId] = (reverseDeltas[storedAccountId] ?: 0.0) + storedAmount
+                        storedToAccountId?.let { dstId ->
+                            reverseDeltas[dstId] = (reverseDeltas[dstId] ?: 0.0) - storedAmount
                         }
                     }
                     TransactionType.ADJUSTMENT -> {
-                        val reverse = if (tx.isCreditEntry) -tx.amount else tx.amount
-                        reverseDeltas[tx.accountId] = reverse
+                        val isCredit = AdjustmentDirection.fromRaw(storedAdjDir) == AdjustmentDirection.CREDIT
+                        val reverse = if (isCredit) -storedAmount else storedAmount
+                        reverseDeltas[storedAccountId] = reverse
                     }
                 }
             }
@@ -1154,7 +1385,6 @@ class FinLedgerRepository(private val db: FirebaseFirestore) {
                     "accountId" to chargeAccount.id,
                     "accountName" to chargeAccount.name.take(50),
                     "note" to cleanNote,
-                    "tags" to listOf("emi"),
                     "timestampEpochMs" to timestampEpochMs.coerceAtLeast(1L),
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
@@ -1215,7 +1445,6 @@ class FinLedgerRepository(private val db: FirebaseFirestore) {
                         "accountId" to payFromAccount.id,
                         "accountName" to payFromAccount.name.take(50),
                         "note" to "${emi.title} (EMI Foreclosure)".take(300),
-                        "tags" to listOf("emi", "foreclosure"),
                         "timestampEpochMs" to timestampEpochMs.coerceAtLeast(1L),
                         "createdAt" to FieldValue.serverTimestamp(),
                         "updatedAt" to FieldValue.serverTimestamp()
@@ -1357,7 +1586,6 @@ class FinLedgerRepository(private val db: FirebaseFirestore) {
                     "toAccountId" to creditCardAccount.id,
                     "toAccountName" to creditCardAccount.name.take(50),
                     "note" to cleanNote,
-                    "tags" to listOf("cc-bill"),
                     "timestampEpochMs" to timestampEpochMs.coerceAtLeast(1L),
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
@@ -1398,5 +1626,409 @@ class FinLedgerRepository(private val db: FirebaseFirestore) {
             handleFirestoreError(e, OperationType.DELETE, path)
             Result.failure(e)
         }
+    }
+
+    suspend fun addRecurringTransaction(
+        title: String,
+        type: TransactionType,
+        amount: Double,
+        category: String,
+        sourceAccount: Account,
+        destinationAccount: Account? = null,
+        frequency: RecurringFrequency,
+        startTimestampMs: Long,
+        active: Boolean = true,
+        autoPost: Boolean = true,
+        note: String? = null,
+        postFirstNow: Boolean = false
+    ): Result<String> {
+        var path = "users/${auth.currentUser?.uid ?: "unauthenticated"}/recurring"
+        return try {
+            val uid = requireUserId()
+            val cleanTitle = title.trim().take(60)
+            require(cleanTitle.isNotEmpty()) { "Title is required." }
+            require(type != TransactionType.ADJUSTMENT) { "Adjustments cannot be recurring." }
+            require(amount.isFinite() && amount > 0.0 && amount <= 100_000_000.0) { "Amount must be greater than 0." }
+            require(sourceAccount.id.isNotBlank()) { "Please select an account." }
+            if (type == TransactionType.TRANSFER) {
+                require(destinationAccount != null && destinationAccount.id.isNotBlank()) {
+                    "Please select a destination account."
+                }
+                require(destinationAccount.id != sourceAccount.id) {
+                    "Choose two different accounts for a recurring transfer."
+                }
+            }
+            val cleanCategory = category.trim().ifEmpty {
+                when (type) {
+                    TransactionType.INCOME -> "Salary"
+                    TransactionType.TRANSFER -> "Transfer"
+                    else -> "Subscriptions"
+                }
+            }.take(40)
+            val cleanNote = note?.trim()?.takeIf { it.isNotEmpty() }?.take(300)
+            val normalizedStart = normalizeRecurringDateMs(startTimestampMs).coerceAtLeast(1L)
+            val anchorDay = extractDayOfMonth(normalizedStart)
+            val ruleRef = recurringCol(uid).document()
+            path = ruleRef.path
+
+            val nowMs = System.currentTimeMillis().coerceAtLeast(1L)
+            val nextDue = if (postFirstNow) {
+                advanceDueTimestampMs(normalizedStart, frequency, anchorDay)
+            } else {
+                normalizedStart
+            }
+            val rulePayload = mapOf<String, Any?>(
+                "userId" to uid,
+                "title" to cleanTitle,
+                "type" to type.name,
+                "amount" to amount,
+                "category" to cleanCategory,
+                "accountId" to sourceAccount.id,
+                "accountName" to sourceAccount.name.take(50),
+                "toAccountId" to if (type == TransactionType.TRANSFER) destinationAccount?.id else null,
+                "toAccountName" to if (type == TransactionType.TRANSFER) destinationAccount?.name?.take(50) else null,
+                "frequency" to frequency.name,
+                "startTimestampMs" to normalizedStart,
+                "nextDueTimestampMs" to nextDue,
+                "dayOfMonth" to anchorDay,
+                "lastPostedTimestampMs" to if (postFirstNow) nowMs else null,
+                "active" to active,
+                "autoPost" to autoPost,
+                "note" to cleanNote,
+                "occurrencesPosted" to if (postFirstNow) 1 else 0,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            ).filterValues { it != null }
+
+            val batch = db.batch()
+            batch.set(ruleRef, rulePayload)
+
+            if (postFirstNow) {
+                val txId = deterministicRecurringTxId(ruleRef.id, normalizedStart)
+                val txRef = transactionsCol(uid).document(txId)
+                val txPayload = mapOf<String, Any?>(
+                    "userId" to uid,
+                    "type" to type.name,
+                    "amount" to amount,
+                    "category" to cleanCategory,
+                    "accountId" to sourceAccount.id,
+                    "accountName" to sourceAccount.name.take(50),
+                    "toAccountId" to if (type == TransactionType.TRANSFER) destinationAccount?.id else null,
+                    "toAccountName" to if (type == TransactionType.TRANSFER) destinationAccount?.name?.take(50) else null,
+                    "note" to (cleanNote ?: cleanTitle).take(300),
+                    "recurringId" to ruleRef.id,
+                    "timestampEpochMs" to nowMs,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                ).filterValues { it != null }
+                batch.set(txRef, txPayload)
+
+                val srcRef = accountsCol(uid).document(sourceAccount.id)
+                when (type) {
+                    TransactionType.EXPENSE -> batch.update(srcRef, mapOf("balance" to FieldValue.increment(-amount), "updatedAt" to FieldValue.serverTimestamp()))
+                    TransactionType.INCOME -> batch.update(srcRef, mapOf("balance" to FieldValue.increment(amount), "updatedAt" to FieldValue.serverTimestamp()))
+                    TransactionType.TRANSFER -> {
+                        val dstRef = accountsCol(uid).document(destinationAccount!!.id)
+                        batch.update(srcRef, mapOf("balance" to FieldValue.increment(-amount), "updatedAt" to FieldValue.serverTimestamp()))
+                        batch.update(dstRef, mapOf("balance" to FieldValue.increment(amount), "updatedAt" to FieldValue.serverTimestamp()))
+                    }
+                    TransactionType.ADJUSTMENT -> Unit
+                }
+            }
+
+            batch.commit().await()
+            Result.success(ruleRef.id)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateRecurringTransaction(
+        rule: RecurringTransaction,
+        title: String,
+        type: TransactionType,
+        amount: Double,
+        category: String,
+        sourceAccount: Account,
+        destinationAccount: Account? = null,
+        frequency: RecurringFrequency,
+        nextDueTimestampMs: Long,
+        active: Boolean,
+        autoPost: Boolean,
+        note: String?
+    ): Result<Unit> {
+        var path = "users/${auth.currentUser?.uid ?: "unauthenticated"}/recurring/${rule.id}"
+        return try {
+            val uid = requireUserId()
+            require(rule.id.isNotBlank()) { "Invalid recurring rule ID." }
+            val cleanTitle = title.trim().take(60)
+            require(cleanTitle.isNotEmpty()) { "Title is required." }
+            require(type != TransactionType.ADJUSTMENT) { "Adjustments cannot be recurring." }
+            require(amount.isFinite() && amount > 0.0 && amount <= 100_000_000.0) { "Amount must be greater than 0." }
+            if (type == TransactionType.TRANSFER) {
+                require(destinationAccount != null && destinationAccount.id != sourceAccount.id) {
+                    "Choose two different accounts for a recurring transfer."
+                }
+            }
+            val cleanCategory = category.trim().ifEmpty {
+                when (type) {
+                    TransactionType.INCOME -> "Salary"
+                    TransactionType.TRANSFER -> "Transfer"
+                    else -> "Subscriptions"
+                }
+            }.take(40)
+            val cleanNote = note?.trim()?.takeIf { it.isNotEmpty() }?.take(300)
+            val normalizedDue = normalizeRecurringDateMs(nextDueTimestampMs).coerceAtLeast(1L)
+            val anchorDay = extractDayOfMonth(normalizedDue)
+
+            val docRef = recurringCol(uid).document(rule.id)
+            path = docRef.path
+            val updates = mutableMapOf<String, Any>(
+                "title" to cleanTitle,
+                "type" to type.name,
+                "amount" to amount,
+                "category" to cleanCategory,
+                "accountId" to sourceAccount.id,
+                "accountName" to sourceAccount.name.take(50),
+                "frequency" to frequency.name,
+                "nextDueTimestampMs" to normalizedDue,
+                "dayOfMonth" to anchorDay,
+                "active" to active,
+                "autoPost" to autoPost,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            updates["toAccountId"] = if (type == TransactionType.TRANSFER) destinationAccount!!.id else FieldValue.delete()
+            updates["toAccountName"] = if (type == TransactionType.TRANSFER) destinationAccount!!.name.take(50) else FieldValue.delete()
+            updates["note"] = cleanNote ?: FieldValue.delete()
+            docRef.update(updates).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun toggleRecurringActive(ruleId: String, active: Boolean): Result<Unit> {
+        var path = "users/${auth.currentUser?.uid ?: "unauthenticated"}/recurring/$ruleId"
+        return try {
+            val uid = requireUserId()
+            require(ruleId.isNotBlank()) { "Invalid recurring rule ID." }
+            val ref = recurringCol(uid).document(ruleId)
+            path = ref.path
+            ref.update(mapOf("active" to active, "updatedAt" to FieldValue.serverTimestamp())).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteRecurringTransaction(ruleId: String): Result<Unit> {
+        var path = "users/${auth.currentUser?.uid ?: "unauthenticated"}/recurring/$ruleId"
+        return try {
+            val uid = requireUserId()
+            require(ruleId.isNotBlank()) { "Invalid recurring rule ID." }
+            val ref = recurringCol(uid).document(ruleId)
+            path = ref.path
+            ref.delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun skipRecurringOccurrence(rule: RecurringTransaction): Result<Unit> {
+        var path = "users/${auth.currentUser?.uid ?: "unauthenticated"}/recurring/${rule.id}"
+        return try {
+            val uid = requireUserId()
+            require(rule.id.isNotBlank()) { "Invalid recurring rule ID." }
+            val nextDue = advanceDueTimestampMs(
+                currentDueMs = rule.nextDueTimestampMs.coerceAtLeast(System.currentTimeMillis()),
+                frequency = rule.recurringFrequency,
+                anchorDayOfMonth = rule.dayOfMonth
+            )
+            val ref = recurringCol(uid).document(rule.id)
+            path = ref.path
+            ref.update(
+                mapOf(
+                    "nextDueTimestampMs" to nextDue,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun postRecurringNow(rule: RecurringTransaction): Result<Unit> {
+        var path = "users/${auth.currentUser?.uid ?: "unauthenticated"}/recurring/${rule.id}"
+        return try {
+            val uid = requireUserId()
+            require(rule.id.isNotBlank()) { "Invalid recurring rule ID." }
+            val nowMs = System.currentTimeMillis().coerceAtLeast(1L)
+            val posted = postSingleOccurrenceAtomic(uid = uid, ruleId = rule.id, txTimestampOverrideMs = nowMs)
+            if (!posted.first) {
+                return Result.failure(IllegalStateException("Could not post occurrence — verify the linked account still exists."))
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun processDueRecurringTransactions(nowMs: Long = System.currentTimeMillis()): Result<List<String>> {
+        var path = "users/${auth.currentUser?.uid ?: "unauthenticated"}/recurring"
+        return try {
+            val uid = requireUserId()
+            val cutoffMs = endOfTodayMs(nowMs)
+            val ruleDocs = recurringCol(uid).get().await().documents
+            val postedTitles = mutableListOf<String>()
+
+            for (doc in ruleDocs) {
+                val rule = doc.toObject(RecurringTransaction::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    ?: continue
+                if (!rule.active || !rule.autoPost || rule.nextDueTimestampMs <= 0L || rule.nextDueTimestampMs > cutoffMs) {
+                    continue
+                }
+                path = doc.reference.path
+                var nextExpectedMs = rule.nextDueTimestampMs
+                var loops = 0
+                while (nextExpectedMs <= cutoffMs && loops < MAX_AUTO_POST_CATCHUP_PER_RULE) {
+                    val (advanced, postedNew, newNextMs) = postSingleOccurrenceAtomic(
+                        uid = uid,
+                        ruleId = rule.id,
+                        txTimestampOverrideMs = null,
+                        cutoffMs = cutoffMs
+                    )
+                    if (postedNew) postedTitles.add(rule.title)
+                    if (!advanced || newNextMs <= nextExpectedMs) break
+                    nextExpectedMs = newNextMs
+                    loops++
+                }
+            }
+            Result.success(postedTitles)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Atomically posts one due occurrence with a deterministic document ID so concurrent
+     * devices or retries can never double-post the same billing cycle.
+     * Returns Triple(advanced, createdTransaction, nextDueTimestampMs).
+     */
+    private suspend fun postSingleOccurrenceAtomic(
+        uid: String,
+        ruleId: String,
+        txTimestampOverrideMs: Long?,
+        cutoffMs: Long? = null
+    ): Triple<Boolean, Boolean, Long> {
+        val ruleRef = recurringCol(uid).document(ruleId)
+        return db.runTransaction { txn ->
+            val ruleSnap = txn.get(ruleRef)
+            if (!ruleSnap.exists()) return@runTransaction Triple(false, false, 0L)
+            val rule = ruleSnap.toObject(RecurringTransaction::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                ?: return@runTransaction Triple(false, false, 0L)
+            if (!rule.active && txTimestampOverrideMs == null) return@runTransaction Triple(false, false, rule.nextDueTimestampMs)
+            val dueMs = rule.nextDueTimestampMs.coerceAtLeast(1L)
+            if (cutoffMs != null && dueMs > cutoffMs) return@runTransaction Triple(false, false, dueMs)
+
+            val txType = rule.transactionType
+            if (txType == TransactionType.ADJUSTMENT || rule.amount <= 0.0 || !rule.amount.isFinite()) {
+                return@runTransaction Triple(false, false, dueMs)
+            }
+
+            val srcRef = accountsCol(uid).document(rule.accountId)
+            val srcSnap = txn.get(srcRef)
+            if (!srcSnap.exists()) return@runTransaction Triple(false, false, dueMs)
+
+            val dstId = rule.toAccountId?.takeIf { it.isNotBlank() }
+            val dstRef = if (txType == TransactionType.TRANSFER && dstId != null) accountsCol(uid).document(dstId) else null
+            val dstSnap = dstRef?.let { txn.get(it) }
+            if (txType == TransactionType.TRANSFER && (dstSnap == null || !dstSnap.exists())) {
+                return@runTransaction Triple(false, false, dueMs)
+            }
+
+            val txId = deterministicRecurringTxId(rule.id, dueMs)
+            val txRef = transactionsCol(uid).document(txId)
+            val txSnap = txn.get(txRef)
+
+            val nextDue = advanceDueTimestampMs(dueMs, rule.recurringFrequency, rule.dayOfMonth)
+            val txTimestamp = (txTimestampOverrideMs ?: dueMs).coerceAtLeast(1L)
+
+            if (!txSnap.exists()) {
+                val srcName = srcSnap.getString("name")?.ifBlank { rule.accountName } ?: rule.accountName
+                val dstName = dstSnap?.getString("name")?.ifBlank { rule.toAccountName.orEmpty() } ?: rule.toAccountName
+                val txPayload = mapOf<String, Any?>(
+                    "userId" to uid,
+                    "type" to txType.name,
+                    "amount" to rule.amount,
+                    "category" to rule.category.take(40),
+                    "accountId" to rule.accountId,
+                    "accountName" to srcName.take(50),
+                    "toAccountId" to if (txType == TransactionType.TRANSFER) dstId else null,
+                    "toAccountName" to if (txType == TransactionType.TRANSFER) dstName?.take(50) else null,
+                    "note" to (rule.note?.ifBlank { rule.title } ?: rule.title).take(300),
+                    "recurringId" to rule.id,
+                    "timestampEpochMs" to txTimestamp,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                ).filterValues { it != null }
+                txn.set(txRef, txPayload)
+
+                when (txType) {
+                    TransactionType.EXPENSE -> txn.update(srcRef, mapOf("balance" to FieldValue.increment(-rule.amount), "updatedAt" to FieldValue.serverTimestamp()))
+                    TransactionType.INCOME -> txn.update(srcRef, mapOf("balance" to FieldValue.increment(rule.amount), "updatedAt" to FieldValue.serverTimestamp()))
+                    TransactionType.TRANSFER -> {
+                        txn.update(srcRef, mapOf("balance" to FieldValue.increment(-rule.amount), "updatedAt" to FieldValue.serverTimestamp()))
+                        if (dstRef != null) {
+                            txn.update(dstRef, mapOf("balance" to FieldValue.increment(rule.amount), "updatedAt" to FieldValue.serverTimestamp()))
+                        }
+                    }
+                    TransactionType.ADJUSTMENT -> Unit
+                }
+
+                txn.update(
+                    ruleRef,
+                    mapOf(
+                        "nextDueTimestampMs" to nextDue,
+                        "lastPostedTimestampMs" to txTimestamp,
+                        "occurrencesPosted" to (rule.occurrencesPosted + 1).coerceAtMost(100_000),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                Triple(true, true, nextDue)
+            } else {
+                // Already posted (e.g., on another device) — just advance the schedule cursor safely.
+                txn.update(
+                    ruleRef,
+                    mapOf(
+                        "nextDueTimestampMs" to nextDue,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                Triple(true, false, nextDue)
+            }
+        }.await()
     }
 }

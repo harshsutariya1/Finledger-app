@@ -125,6 +125,7 @@ fun AccountDetailScreen(
     onDeleteAccountClick: () -> Unit,
     onAdjustBalance: (Double, String) -> Unit,
     onEditTransaction: (TransactionRecord) -> Unit,
+    onCopyTransaction: (TransactionRecord) -> Unit = {},
     onDeleteTransaction: (TransactionRecord) -> Unit,
     onQuickTransfer: (source: Account, dest: Account, amount: Double, category: String, note: String, onDone: () -> Unit) -> Unit,
     onAddEmi: (title: String, totalAmount: Double, monthlyInstallment: Double, tenureMonths: Int, paidMonths: Int, billingDay: Int, limitBlocked: Boolean, rate: Double?, fee: Double?, note: String?, onDone: () -> Unit) -> Unit,
@@ -137,7 +138,10 @@ fun AccountDetailScreen(
 ) {
     BackHandler(onBack = onBack)
 
-    val isCreditCard = account.accountType == AccountType.CREDIT_CARD
+    val isCreditAccount = account.accountType == AccountType.CREDIT_CARD || account.accountType == AccountType.CREDIT_LINE
+    val isLoan = account.accountType == AccountType.LOAN
+    val supportsEmis = isCreditAccount || isLoan
+    val supportsBills = isCreditAccount
     var selectedSection by remember(account.id) { mutableStateOf(CardSection.LEDGER) }
     var selectedTab by remember { mutableStateOf(LedgerFilter.ALL) }
 
@@ -151,6 +155,7 @@ fun AccountDetailScreen(
     var showAddBillSheet by remember { mutableStateOf(false) }
     var showPaySheetForBill by remember { mutableStateOf<CreditCardBill?>(null) }
     var showPayAccountSheet by remember { mutableStateOf(false) }
+    var showMoreBorrowLentSheet by remember { mutableStateOf(false) }
 
     val cardEmis = remember(emis, account.id) { emis.filter { it.accountId == account.id } }
     val cardBills = remember(bills, account.id) { bills.filter { it.accountId == account.id } }
@@ -178,6 +183,7 @@ fun AccountDetailScreen(
     val typeColor = accountTypeColor(account.accountType)
     val balanceLabel = when (account.accountType) {
         AccountType.CREDIT_CARD -> "Card Balance (negative = owed)"
+        AccountType.CREDIT_LINE -> "Line Balance (negative = drawn)"
         AccountType.LOAN -> "Loan Principal Remaining"
         AccountType.BORROWED -> "Amount You Owe"
         AccountType.LENT -> "Amount Owed to You"
@@ -273,38 +279,54 @@ fun AccountDetailScreen(
                             color = if (account.balance < 0 && showBalance) FinCoralRed else FinTextPrimary
                         )
 
-                        // Credit Card Breakdown / Loan Progress Bar
+                        // Credit Card / Credit Line / Loan Breakdown
                         val limit = account.creditLimit
                         if (limit != null && limit > 0.0 && showBalance) {
-                            val used = if (isCreditCard) cardSummary.totalUsedForLimit else if (account.balance < 0) abs(account.balance) else 0.0
-                            val ratio = (used / limit).toFloat().coerceIn(0f, 1f)
+                            val used = if (isCreditAccount) cardSummary.totalUsedForLimit else if (account.balance < 0) abs(account.balance) else 0.0
+                            val ratio = if (isLoan) {
+                                ((limit - used) / limit).toFloat().coerceIn(0f, 1f)
+                            } else {
+                                (used / limit).toFloat().coerceIn(0f, 1f)
+                            }
                             Spacer(modifier = Modifier.height(14.dp))
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
                                 Text(
-                                    text = if (isCreditCard) "Credit utilized (incl. EMIs)" else "Principal remaining",
+                                    text = when {
+                                        isCreditAccount -> "Credit utilized (incl. EMIs)"
+                                        isLoan -> "Loan repaid"
+                                        else -> "Balance ratio"
+                                    },
                                     style = MaterialTheme.typography.labelSmall,
                                     color = FinTextSecondary
                                 )
                                 Text(
                                     text = "${(ratio * 100).toInt()}% of ${formatMoneyCompact(limit, currencySymbol)}",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = if (ratio > 0.8f) FinCoralRed else FinSkyBlue
+                                    color = when {
+                                        isLoan -> FinMintGreen
+                                        ratio > 0.8f -> FinCoralRed
+                                        else -> FinSkyBlue
+                                    }
                                 )
                             }
                             Spacer(modifier = Modifier.height(6.dp))
                             LinearProgressIndicator(
                                 progress = { ratio },
-                                color = if (ratio > 0.8f) FinCoralRed else typeColor,
+                                color = when {
+                                    isLoan -> FinMintGreen
+                                    ratio > 0.8f -> FinCoralRed
+                                    else -> typeColor
+                                },
                                 trackColor = FinSurfaceMuted,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .height(7.dp)
                                     .clip(RoundedCornerShape(4.dp))
                             )
-                            if (isCreditCard) {
+                            if (isCreditAccount) {
                                 Spacer(modifier = Modifier.height(10.dp))
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
@@ -314,8 +336,18 @@ fun AccountDetailScreen(
                                     MetricMini("Blocked EMI", formatMoneyCompact(cardSummary.blockedEmiPrincipal, currencySymbol), FinSkyBlue)
                                     MetricMini("Unbilled", formatMoneyCompact(cardSummary.unbilledSpends, currencySymbol), FinTextPrimary)
                                 }
+                            } else if (isLoan) {
+                                Spacer(modifier = Modifier.height(10.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    MetricMini("Repaid", formatMoneyCompact((limit - used).coerceAtLeast(0.0), currencySymbol), FinMintGreen)
+                                    MetricMini("Remaining", formatMoneyCompact(used, currencySymbol), FinCoralRed)
+                                    MetricMini("Original", formatMoneyCompact(limit, currencySymbol), FinTextSecondary)
+                                }
                             }
-                        } else if (isCreditCard && showBalance) {
+                        } else if (isCreditAccount && showBalance) {
                             Spacer(modifier = Modifier.height(10.dp))
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -390,16 +422,16 @@ fun AccountDetailScreen(
             }
 
             // Contextual real-world Quick Actions row
-            if (isCreditCard || account.accountType == AccountType.LOAN || account.accountType == AccountType.BORROWED || account.accountType == AccountType.LENT) {
+            if (isCreditAccount || isLoan || account.accountType == AccountType.BORROWED || account.accountType == AccountType.LENT) {
                 item {
                     LazyRow(
                         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        if (isCreditCard) {
+                        if (isCreditAccount) {
                             item {
                                 ActionPillButton(
-                                    label = "Pay Bill",
+                                    label = if (account.accountType == AccountType.CREDIT_LINE) "Repay Line" else "Pay Bill",
                                     icon = Icons.Rounded.Payments,
                                     containerColor = FinWhite,
                                     contentColor = FinOnWhite,
@@ -427,16 +459,10 @@ fun AccountDetailScreen(
                                     testTag = "cc_add_emi_btn"
                                 )
                             }
-                        } else {
-                            val label = when (account.accountType) {
-                                AccountType.LOAN -> "Pay Loan EMI"
-                                AccountType.BORROWED -> "Repay Borrowed"
-                                AccountType.LENT -> "Record Repayment"
-                                else -> "Transfer"
-                            }
+                        } else if (isLoan) {
                             item {
                                 ActionPillButton(
-                                    label = label,
+                                    label = "Pay Loan EMI",
                                     icon = Icons.Rounded.Payments,
                                     containerColor = FinWhite,
                                     contentColor = FinOnWhite,
@@ -444,21 +470,78 @@ fun AccountDetailScreen(
                                     testTag = "account_quick_pay_btn"
                                 )
                             }
+                            item {
+                                ActionPillButton(
+                                    label = "Add EMI Plan",
+                                    icon = Icons.Rounded.CreditCard,
+                                    containerColor = FinSkyBlueDim,
+                                    contentColor = FinSkyBlue,
+                                    onClick = { showAddEmiSheet = true },
+                                    testTag = "loan_add_emi_btn"
+                                )
+                            }
+                        } else if (account.accountType == AccountType.BORROWED) {
+                            item {
+                                ActionPillButton(
+                                    label = "Repay Borrowed",
+                                    icon = Icons.Rounded.Payments,
+                                    containerColor = FinWhite,
+                                    contentColor = FinOnWhite,
+                                    onClick = { showPayAccountSheet = true },
+                                    testTag = "account_quick_pay_btn"
+                                )
+                            }
+                            item {
+                                ActionPillButton(
+                                    label = "Borrow More",
+                                    icon = Icons.Rounded.Add,
+                                    containerColor = FinSurfaceElevated,
+                                    contentColor = FinTextPrimary,
+                                    onClick = { showMoreBorrowLentSheet = true },
+                                    testTag = "borrowed_more_btn"
+                                )
+                            }
+                        } else {
+                            item {
+                                ActionPillButton(
+                                    label = "Record Repayment",
+                                    icon = Icons.Rounded.Payments,
+                                    containerColor = FinWhite,
+                                    contentColor = FinOnWhite,
+                                    onClick = { showPayAccountSheet = true },
+                                    testTag = "account_quick_pay_btn"
+                                )
+                            }
+                            item {
+                                ActionPillButton(
+                                    label = "Lend More",
+                                    icon = Icons.Rounded.Add,
+                                    containerColor = FinSurfaceElevated,
+                                    contentColor = FinTextPrimary,
+                                    onClick = { showMoreBorrowLentSheet = true },
+                                    testTag = "lent_more_btn"
+                                )
+                            }
                         }
                     }
                 }
             }
 
-            // Section switcher for Credit Cards (Transactions | Bills | EMIs)
-            if (isCreditCard) {
+            // Section switcher for Credit Cards / Credit Lines (Transactions | Bills | EMIs) and Loans (Transactions | EMIs)
+            if (supportsEmis) {
                 item {
+                    val visibleSections = if (supportsBills) {
+                        listOf(CardSection.LEDGER, CardSection.BILLS, CardSection.EMIS)
+                    } else {
+                        listOf(CardSection.LEDGER, CardSection.EMIS)
+                    }
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 16.dp, vertical = 8.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        CardSection.entries.forEach { sec ->
+                        visibleSections.forEach { sec ->
                             val active = sec == selectedSection
                             val count = when (sec) {
                                 CardSection.LEDGER -> accountTxs.size
@@ -492,7 +575,7 @@ fun AccountDetailScreen(
             }
 
             // Active Section Content
-            if (!isCreditCard || selectedSection == CardSection.LEDGER) {
+            if (!supportsEmis || selectedSection == CardSection.LEDGER) {
                 item {
                     Row(
                         modifier = Modifier
@@ -794,67 +877,61 @@ fun AccountDetailScreen(
     }
 
     if (showAdjustDialog) {
-        var isNegative by remember(account.id) { mutableStateOf(account.balance < 0.0) }
+        val isLiabilityAccount = account.accountType.isLiability
         var newBalanceText by remember(account.id) {
             val mag = abs(account.balance)
             mutableStateOf(
-                if (mag == 0.0) "0"
+                if (mag == 0.0) ""
                 else if (mag % 1.0 == 0.0) mag.toLong().toString()
                 else mag.toString()
             )
         }
-        var noteText by remember(account.id) { mutableStateOf("Balance Adjustment") }
+        var noteText by remember(account.id) { mutableStateOf("") }
         var adjustError by remember { mutableStateOf<String?>(null) }
+
+        val parsedMag = newBalanceText.trim().toDoubleOrNull()
+        val targetSigned = parsedMag?.let { mag ->
+            if (isLiabilityAccount && mag > 0.0) -mag else mag
+        }
+        val diff = targetSigned?.let { it - account.balance }
+
         AlertDialog(
             onDismissRequest = { showAdjustDialog = false },
             containerColor = FinSurfaceElevated,
-            title = { Text("Adjust ${account.name} balance", color = FinTextPrimary) },
+            title = {
+                Text(
+                    if (isLiabilityAccount) "Update amount owed" else "Update balance",
+                    color = FinTextPrimary,
+                    fontWeight = FontWeight.Bold
+                )
+            },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text(
-                        "Enter the actual balance. A Balance Adjustment entry will be logged automatically.",
+                        text = if (isLiabilityAccount) {
+                            "Current owed: ${formatMoney(abs(account.balance), currencySymbol)}. Enter the exact amount you owe now."
+                        } else {
+                            "Current balance: ${formatMoney(account.balance, currencySymbol)}. Enter the exact balance you have now."
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = FinTextSecondary
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Surface(
-                            onClick = { isNegative = false; adjustError = null },
-                            shape = RoundedCornerShape(16.dp),
-                            color = if (!isNegative) FinSkyBlue.copy(alpha = 0.2f) else FinSurfaceMuted,
-                            border = BorderStroke(1.dp, if (!isNegative) FinSkyBlue else FinBorder),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(vertical = 8.dp)) {
-                                Text("Asset (+)", style = MaterialTheme.typography.labelLarge, color = if (!isNegative) FinSkyBlue else FinTextSecondary)
-                            }
-                        }
-                        Surface(
-                            onClick = { isNegative = true; adjustError = null },
-                            shape = RoundedCornerShape(16.dp),
-                            color = if (isNegative) FinCoralRed.copy(alpha = 0.2f) else FinSurfaceMuted,
-                            border = BorderStroke(1.dp, if (isNegative) FinCoralRed else FinBorder),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(vertical = 8.dp)) {
-                                Text("Owed (-)", style = MaterialTheme.typography.labelLarge, color = if (isNegative) FinCoralRed else FinTextSecondary)
-                            }
-                        }
-                    }
                     OutlinedTextField(
                         value = newBalanceText,
                         onValueChange = { input ->
-                            if (input.matches(Regex("^-?\\d*\\.?\\d{0,2}$"))) {
-                                if (input.startsWith("-")) {
-                                    isNegative = true
-                                    newBalanceText = input.removePrefix("-")
-                                } else {
-                                    newBalanceText = input
-                                }
+                            val clean = input.removePrefix("-")
+                            if (clean.matches(Regex("^\\d*\\.?\\d{0,2}$"))) {
+                                newBalanceText = clean
                                 adjustError = null
                             }
                         },
-                        label = { Text("Actual balance ($currencySymbol)") },
-                        prefix = { if (isNegative) Text("-", color = FinCoralRed) },
+                        label = {
+                            Text(
+                                if (isLiabilityAccount) "New amount owed ($currencySymbol)"
+                                else "New actual balance ($currencySymbol)"
+                            )
+                        },
+                        placeholder = { Text("0") },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         colors = OutlinedTextFieldDefaults.colors(
@@ -864,12 +941,40 @@ fun AccountDetailScreen(
                             unfocusedTextColor = FinTextPrimary,
                             focusedContainerColor = FinBg,
                             unfocusedContainerColor = FinBg
-                        )
+                        ),
+                        modifier = Modifier.fillMaxWidth().testTag("adjust_balance_input")
                     )
+                    if (diff != null && abs(diff) >= 0.01) {
+                        val isPositive = diff > 0.0
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (isPositive) FinMintGreenDim else FinCoralRedDim,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Adjustment",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = FinTextSecondary
+                                )
+                                Text(
+                                    text = formatMoney(diff, currencySymbol, showSign = true),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (isPositive) FinMintGreen else FinCoralRed
+                                )
+                            }
+                        }
+                    }
                     OutlinedTextField(
                         value = noteText,
                         onValueChange = { if (it.length <= 120) noteText = it },
-                        label = { Text("Note") },
+                        label = { Text("Reason (optional)") },
+                        placeholder = { Text("e.g., Interest, cash count") },
                         singleLine = true,
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedBorderColor = FinSkyBlue,
@@ -878,7 +983,8 @@ fun AccountDetailScreen(
                             unfocusedTextColor = FinTextPrimary,
                             focusedContainerColor = FinBg,
                             unfocusedContainerColor = FinBg
-                        )
+                        ),
+                        modifier = Modifier.fillMaxWidth()
                     )
                     if (!adjustError.isNullOrBlank()) {
                         Text(adjustError.orEmpty(), style = MaterialTheme.typography.bodySmall, color = FinCoralRed)
@@ -888,16 +994,21 @@ fun AccountDetailScreen(
             confirmButton = {
                 TextButton(
                     onClick = {
-                        val mag = newBalanceText.trim().toDoubleOrNull()
+                        val mag = newBalanceText.trim().ifEmpty { "0" }.toDoubleOrNull()
                         if (mag == null || !mag.isFinite() || mag < 0.0 || mag > 1_000_000_000.0) {
                             adjustError = "Enter a valid amount between 0 and 1,000,000,000."
                             return@TextButton
                         }
-                        val target = if (isNegative && mag > 0.0) -mag else mag
-                        onAdjustBalance(target, noteText)
+                        val target = if (isLiabilityAccount && mag > 0.0) -mag else mag
+                        if (abs(target - account.balance) < 0.009) {
+                            showAdjustDialog = false
+                            return@TextButton
+                        }
+                        onAdjustBalance(target, noteText.trim().ifEmpty { "Balance Adjustment" })
                         showAdjustDialog = false
-                    }
-                ) { Text("Save", color = FinWhite, fontWeight = FontWeight.Bold) }
+                    },
+                    modifier = Modifier.testTag("adjust_balance_save_btn")
+                ) { Text("Update", color = FinWhite, fontWeight = FontWeight.Bold) }
             },
             dismissButton = {
                 TextButton(onClick = { showAdjustDialog = false }) { Text("Cancel", color = FinTextSecondary) }
@@ -906,13 +1017,29 @@ fun AccountDetailScreen(
     }
 
     if (showDeleteAccountDialog) {
+        val linkedTxCount = transactions.count { it.accountId == account.id || it.toAccountId == account.id }
+        val linkedEmiCount = emis.count { it.accountId == account.id }
+        val linkedBillCount = bills.count { it.accountId == account.id }
         AlertDialog(
             onDismissRequest = { showDeleteAccountDialog = false },
             containerColor = FinSurfaceElevated,
             title = { Text("Delete ${account.name}?", color = FinTextPrimary) },
             text = {
                 Text(
-                    "This removes the account from your accounts list. Existing transaction history stays logged.",
+                    buildString {
+                        append("This will remove ${account.name}")
+                        val parts = buildList {
+                            if (linkedTxCount > 0) add("$linkedTxCount ${if (linkedTxCount == 1) "transaction" else "transactions"}")
+                            if (linkedEmiCount > 0) add("$linkedEmiCount ${if (linkedEmiCount == 1) "EMI" else "EMIs"}")
+                            if (linkedBillCount > 0) add("$linkedBillCount ${if (linkedBillCount == 1) "bill" else "bills"}")
+                        }
+                        if (parts.isNotEmpty()) {
+                            append(" along with ${parts.joinToString(", ")}.")
+                        } else {
+                            append(" from your accounts list.")
+                        }
+                        append(" Any transfers involving your other accounts will automatically adjust their balances.")
+                    },
                     color = FinTextSecondary
                 )
             },
@@ -939,6 +1066,10 @@ fun AccountDetailScreen(
             onEdit = { toEdit ->
                 selectedTx = null
                 onEditTransaction(toEdit)
+            },
+            onCopy = { toCopy ->
+                selectedTx = null
+                onCopyTransaction(toCopy)
             },
             onDelete = onDeleteTransaction
         )
@@ -1025,6 +1156,132 @@ fun AccountDetailScreen(
             onDismiss = { showPayAccountSheet = false },
             onConfirmTransfer = { src, dst, amt, cat, note ->
                 onQuickTransfer(src, dst, amt, cat, note) { showPayAccountSheet = false }
+            }
+        )
+    }
+
+    if (showMoreBorrowLentSheet) {
+        val isBorrowed = account.accountType == AccountType.BORROWED
+        val counterpartAccounts = remember(allAccounts, account.id) {
+            allAccounts.filter { it.id != account.id && !it.accountType.isLiability }
+                .ifEmpty { allAccounts.filter { it.id != account.id } }
+        }
+        var selectedOtherId by remember { mutableStateOf(counterpartAccounts.firstOrNull()?.id) }
+        var amtText by remember { mutableStateOf("") }
+        var noteText by remember {
+            mutableStateOf(
+                if (isBorrowed) "Borrowed from ${account.counterparty ?: account.name}"
+                else "Lent to ${account.counterparty ?: account.name}"
+            )
+        }
+        var err by remember { mutableStateOf<String?>(null) }
+
+        AlertDialog(
+            onDismissRequest = { showMoreBorrowLentSheet = false },
+            containerColor = FinSurfaceElevated,
+            title = {
+                Text(
+                    if (isBorrowed) "Borrow more" else "Lend more",
+                    color = FinTextPrimary,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = if (isBorrowed) {
+                            "Record money received into your bank/cash account from ${account.counterparty ?: account.name}."
+                        } else {
+                            "Record money sent from your bank/cash account to ${account.counterparty ?: account.name}."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = FinTextSecondary
+                    )
+                    OutlinedTextField(
+                        value = amtText,
+                        onValueChange = { if (it.matches(Regex("^\\d*\\.?\\d{0,2}$"))) { amtText = it; err = null } },
+                        label = { Text("Amount ($currencySymbol)") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = FinSkyBlue, unfocusedBorderColor = FinBorder,
+                            focusedTextColor = FinTextPrimary, unfocusedTextColor = FinTextPrimary,
+                            focusedContainerColor = FinBg, unfocusedContainerColor = FinBg
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (counterpartAccounts.isNotEmpty()) {
+                        Text(
+                            text = if (isBorrowed) "Deposit into" else "Send from",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = FinTextSecondary
+                        )
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            counterpartAccounts.forEach { acc ->
+                                val selected = acc.id == selectedOtherId
+                                Surface(
+                                    onClick = { selectedOtherId = acc.id; err = null },
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = if (selected) FinSkyBlueDim else FinBg,
+                                    border = BorderStroke(1.dp, if (selected) FinSkyBlue else FinBorder)
+                                ) {
+                                    Text(
+                                        text = acc.name,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = if (selected) FinSkyBlue else FinTextPrimary,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        Text(
+                            "Add a Bank, Wallet, or Cash account first.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = FinCoralRed
+                        )
+                    }
+                    OutlinedTextField(
+                        value = noteText,
+                        onValueChange = { if (it.length <= 120) noteText = it },
+                        label = { Text("Note") },
+                        singleLine = true,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = FinSkyBlue, unfocusedBorderColor = FinBorder,
+                            focusedTextColor = FinTextPrimary, unfocusedTextColor = FinTextPrimary,
+                            focusedContainerColor = FinBg, unfocusedContainerColor = FinBg
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    err?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = FinCoralRed) }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val amt = amtText.toDoubleOrNull()
+                        if (amt == null || !amt.isFinite() || amt <= 0.0 || amt > 100_000_000.0) {
+                            err = "Enter a valid amount greater than 0."
+                            return@TextButton
+                        }
+                        val other = counterpartAccounts.firstOrNull { it.id == selectedOtherId }
+                        if (other == null) {
+                            err = "Please select an account."
+                            return@TextButton
+                        }
+                        // Borrowed more: transfer FROM Borrowed (-amt) TO Bank (+amt)
+                        // Lent more: transfer FROM Bank (-amt) TO Lent (+amt)
+                        val src = if (isBorrowed) account else other
+                        val dst = if (isBorrowed) other else account
+                        val cat = if (isBorrowed) "Loan Received" else "Lending"
+                        onQuickTransfer(src, dst, amt, cat, noteText.trim()) {
+                            showMoreBorrowLentSheet = false
+                        }
+                    }
+                ) { Text("Save", color = FinWhite, fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showMoreBorrowLentSheet = false }) { Text("Cancel", color = FinTextSecondary) }
             }
         )
     }

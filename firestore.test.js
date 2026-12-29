@@ -507,3 +507,147 @@ test("Credit card statementDay, emiAmount, EMIs, and bills rules enforce ownersh
     aliceDb.collection("users").doc(ALICE_UID).collection("bills").orderBy("statementDateMs", "desc").get()
   );
 });
+
+test("Recurring transactions rules enforce ownership, schema, and auto-post links", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const created = new Date(Date.now() - 5000);
+  const updated = new Date(Date.now() - 1000);
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("accounts").doc("hdfc_1").set({
+      userId: ALICE_UID,
+      name: "HDFC Bank",
+      type: "BANK_ACCOUNT",
+      balance: 80000,
+      initialBalance: 80000,
+      linkedPaymentModes: ["UPI"],
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("recurring").doc("rec_netflix").set({
+      userId: ALICE_UID,
+      title: "Netflix",
+      type: "EXPENSE",
+      amount: 649,
+      category: "Subscriptions",
+      accountId: "hdfc_1",
+      accountName: "HDFC Bank",
+      frequency: "MONTHLY",
+      dayOfMonth: 5,
+      startTimestampMs: Date.now() - 86400000,
+      nextDueTimestampMs: Date.now() + 86400000,
+      active: true,
+      autoPost: true,
+      occurrencesPosted: 0,
+      note: "Standard plan",
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Auto-posted transaction referencing recurringId succeeds
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("transactions").doc("rec_rec_netflix_20261205").set({
+      userId: ALICE_UID,
+      type: "EXPENSE",
+      amount: 649,
+      category: "Subscriptions",
+      accountId: "hdfc_1",
+      accountName: "HDFC Bank",
+      note: "Netflix",
+      tags: [],
+      recurringId: "rec_netflix",
+      timestampEpochMs: Date.now() - 1000,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Update schedule & pause succeeds
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("recurring").doc("rec_netflix").update({
+      active: false,
+      lastPostedTimestampMs: Date.now() - 1000,
+      updatedAt: updated,
+    })
+  );
+
+  // Invalid frequency rejected
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("recurring").doc("rec_bad_freq").set({
+      userId: ALICE_UID,
+      title: "Bad Rule",
+      type: "EXPENSE",
+      amount: 100,
+      category: "Subscriptions",
+      accountId: "hdfc_1",
+      accountName: "HDFC Bank",
+      frequency: "BIWEEKLY",
+      dayOfMonth: 1,
+      startTimestampMs: Date.now(),
+      nextDueTimestampMs: Date.now(),
+      active: true,
+      autoPost: true,
+      occurrencesPosted: 0,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Non-positive amount rejected
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("recurring").doc("rec_zero").set({
+      userId: ALICE_UID,
+      title: "Zero",
+      type: "EXPENSE",
+      amount: 0,
+      category: "Subscriptions",
+      accountId: "hdfc_1",
+      accountName: "HDFC Bank",
+      frequency: "MONTHLY",
+      dayOfMonth: 1,
+      startTimestampMs: Date.now(),
+      nextDueTimestampMs: Date.now(),
+      active: true,
+      autoPost: true,
+      occurrencesPosted: 0,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Missing account rejected
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("recurring").doc("rec_orphan").set({
+      userId: ALICE_UID,
+      title: "Orphan",
+      type: "EXPENSE",
+      amount: 500,
+      category: "Bills & Utilities",
+      accountId: "missing_acc",
+      accountName: "Ghost",
+      frequency: "MONTHLY",
+      dayOfMonth: 1,
+      startTimestampMs: Date.now(),
+      nextDueTimestampMs: Date.now(),
+      active: true,
+      autoPost: true,
+      occurrencesPosted: 0,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Cross-user isolation
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("recurring").doc("rec_netflix").get());
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("recurring").get());
+
+  // List & delete succeed for owner
+  await assertSucceeds(aliceDb.collection("users").doc(ALICE_UID).collection("recurring").get());
+  await assertSucceeds(aliceDb.collection("users").doc(ALICE_UID).collection("recurring").doc("rec_netflix").delete());
+});
+

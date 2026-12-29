@@ -6,8 +6,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -26,10 +24,11 @@ import androidx.compose.material.icons.rounded.AccountBalance
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.Category
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Payments
-import androidx.compose.material.icons.rounded.Tag
+import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -62,9 +61,11 @@ import com.example.data.TransactionType
 import com.example.data.formatDateFull
 import com.example.data.formatMoney
 import com.example.data.formatTime12h
+import com.example.data.isSafeLocalAttachmentUri
 import com.example.ui.components.FinCircleIconButton
 import com.example.ui.components.categoryColor
 import com.example.ui.components.categoryIcon
+import com.example.ui.components.finPressScale
 import com.example.ui.theme.FinBg
 import com.example.ui.theme.FinBorder
 import com.example.ui.theme.FinBorderSubtle
@@ -80,9 +81,11 @@ import com.example.ui.theme.FinSurfaceElevated
 import com.example.ui.theme.FinSurfaceMuted
 import com.example.ui.theme.FinTextPrimary
 import com.example.ui.theme.FinTextSecondary
+import com.example.ui.theme.FinViolet
+import com.example.ui.theme.FinVioletBg
 import com.example.ui.theme.FinWhite
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TransactionDetailSheet(
     tx: TransactionRecord,
@@ -90,6 +93,7 @@ fun TransactionDetailSheet(
     showBalance: Boolean,
     onDismiss: () -> Unit,
     onEdit: (TransactionRecord) -> Unit,
+    onCopy: (TransactionRecord) -> Unit = {},
     onDelete: (TransactionRecord) -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -177,17 +181,47 @@ fun TransactionDetailSheet(
                         )
                     }
                     Spacer(modifier = Modifier.height(12.dp))
-                    Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = typeBg
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            text = tx.transactionType.label.uppercase(),
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = typeColor,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                        )
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = typeBg
+                        ) {
+                            Text(
+                                text = tx.transactionType.label.uppercase(),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = typeColor,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
+                        }
+                        if (!tx.recurringId.isNullOrBlank()) {
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = FinVioletBg
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Repeat,
+                                        contentDescription = null,
+                                        tint = FinViolet,
+                                        modifier = Modifier.size(12.dp)
+                                    )
+                                    Text(
+                                        text = "AUTO-POSTED",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = FinViolet
+                                    )
+                                }
+                            }
+                        }
                     }
                     Spacer(modifier = Modifier.height(10.dp))
                     Text(
@@ -252,60 +286,18 @@ fun TransactionDetailSheet(
                             value = tx.note
                         )
                     }
-                    if (tx.tags.isNotEmpty()) {
+                    if (!tx.recurringId.isNullOrBlank()) {
                         DetailDivider()
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.Top
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(34.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(FinSurfaceMuted),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Tag,
-                                    contentDescription = null,
-                                    tint = FinSkyBlue,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-                            Spacer(modifier = Modifier.width(12.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "Tags",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = FinTextSecondary
-                                )
-                                Spacer(modifier = Modifier.height(6.dp))
-                                FlowRow(
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    tx.tags.forEach { tag ->
-                                        Surface(
-                                            shape = RoundedCornerShape(14.dp),
-                                            color = FinSkyBlueDim,
-                                            border = BorderStroke(1.dp, FinSkyBlue.copy(alpha = 0.3f))
-                                        ) {
-                                            Text(
-                                                text = "#$tag",
-                                                style = MaterialTheme.typography.labelMedium,
-                                                color = FinSkyBlue,
-                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
+                        DetailRow(
+                            icon = Icons.Rounded.Repeat,
+                            label = "Schedule",
+                            value = "Recurring auto-posted entry"
+                        )
                     }
                 }
             }
 
-            if (!tx.attachmentUri.isNullOrBlank()) {
+            if (isSafeLocalAttachmentUri(tx.attachmentUri)) {
                 Spacer(modifier = Modifier.height(14.dp))
                 Text(
                     text = "Attachment",
@@ -325,7 +317,40 @@ fun TransactionDetailSheet(
                 )
             }
 
-            Spacer(modifier = Modifier.height(22.dp))
+            Spacer(modifier = Modifier.height(20.dp))
+
+            if (tx.transactionType != TransactionType.ADJUSTMENT) {
+                val copyInteraction = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+                OutlinedButton(
+                    onClick = { onCopy(tx) },
+                    interactionSource = copyInteraction,
+                    shape = RoundedCornerShape(24.dp),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = FinSkyBlueDim,
+                        contentColor = FinSkyBlue
+                    ),
+                    border = BorderStroke(1.dp, FinSkyBlue.copy(alpha = 0.45f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .finPressScale(copyInteraction, pressedScale = 0.97f)
+                        .testTag("tx_detail_copy_btn")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.ContentCopy,
+                        contentDescription = null,
+                        tint = FinSkyBlue,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "Copy transaction",
+                        color = FinSkyBlue,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+                Spacer(modifier = Modifier.height(10.dp))
+            }
 
             // Primary Action Row: Delete + Edit
             Row(

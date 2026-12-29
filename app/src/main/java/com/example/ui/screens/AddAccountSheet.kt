@@ -105,6 +105,7 @@ fun AddAccountSheet(
             AccountType.BANK_ACCOUNT,
             AccountType.WALLET,
             AccountType.CREDIT_CARD,
+            AccountType.CREDIT_LINE,
             AccountType.LOAN,
             AccountType.BORROWED,
             AccountType.LENT,
@@ -160,6 +161,7 @@ fun AddAccountSheet(
 
     val balanceLabel = when (selectedType) {
         AccountType.CREDIT_CARD -> "Amount currently due (stored as liability)"
+        AccountType.CREDIT_LINE -> "Amount currently drawn / owed"
         AccountType.LOAN -> "Remaining loan balance owed"
         AccountType.BORROWED -> "Amount you owe"
         AccountType.LENT -> "Amount owed to you"
@@ -170,17 +172,18 @@ fun AddAccountSheet(
         AccountType.BANK_ACCOUNT -> "e.g., HDFC Savings"
         AccountType.WALLET -> "e.g., Paytm Wallet"
         AccountType.CREDIT_CARD -> "e.g., Axis Ace Card"
+        AccountType.CREDIT_LINE -> "e.g., Slice / Lazypay / OD Line"
         AccountType.LOAN -> "e.g., Home Loan / Car Loan"
         AccountType.BORROWED -> "e.g., Borrowed from Amit"
         AccountType.LENT -> "e.g., Lent to Rahul"
         AccountType.CASH -> "e.g., Cash"
     }
 
-    val showLimitField = selectedType == AccountType.CREDIT_CARD || selectedType == AccountType.LOAN
-    val showStatementDayField = selectedType == AccountType.CREDIT_CARD
-    val showEmiAmountField = selectedType == AccountType.LOAN
-    val showDueDayField = selectedType == AccountType.CREDIT_CARD || selectedType == AccountType.LOAN || selectedType == AccountType.BORROWED
-    val showCounterpartyField = selectedType == AccountType.LOAN || selectedType == AccountType.BORROWED || selectedType == AccountType.LENT
+    val showLimitField = selectedType == AccountType.CREDIT_CARD || selectedType == AccountType.CREDIT_LINE || selectedType == AccountType.LOAN
+    val showStatementDayField = selectedType == AccountType.CREDIT_CARD || selectedType == AccountType.CREDIT_LINE
+    val showEmiAmountField = selectedType == AccountType.LOAN || selectedType == AccountType.CREDIT_LINE
+    val showDueDayField = selectedType == AccountType.CREDIT_CARD || selectedType == AccountType.CREDIT_LINE || selectedType == AccountType.LOAN || selectedType == AccountType.BORROWED
+    val showCounterpartyField = selectedType == AccountType.CREDIT_LINE || selectedType == AccountType.LOAN || selectedType == AccountType.BORROWED || selectedType == AccountType.LENT
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -392,8 +395,11 @@ fun AddAccountSheet(
                                 },
                                 label = {
                                     Text(
-                                        if (selectedType == AccountType.CREDIT_CARD) "Credit limit ($currencySymbol)"
-                                        else "Total loan ($currencySymbol)"
+                                        when (selectedType) {
+                                            AccountType.CREDIT_CARD -> "Credit limit ($currencySymbol)"
+                                            AccountType.CREDIT_LINE -> "Line limit ($currencySymbol)"
+                                            else -> "Total loan ($currencySymbol)"
+                                        }
                                     )
                                 },
                                 singleLine = true,

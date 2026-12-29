@@ -23,10 +23,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccountBalance
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ChevronRight
-import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.CloudUpload
 import androidx.compose.material.icons.rounded.Info
-import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -69,6 +67,8 @@ import com.example.data.onGoogleSignInClicked
 import com.example.ui.components.EmptyLedgerCard
 import com.example.ui.components.accountTypeColor
 import com.example.ui.components.accountTypeIcon
+import com.example.ui.components.finEntrance
+import com.example.ui.components.rememberAnimatedAmount
 import com.example.ui.theme.FinBg
 import com.example.ui.theme.FinBorder
 import com.example.ui.theme.FinBorderSubtle
@@ -101,7 +101,6 @@ fun AccountsScreen(
     transactions: List<TransactionRecord> = emptyList(),
     onSignInSuccess: () -> Unit,
     onAddAccountClick: () -> Unit,
-    onImportPaytmClick: () -> Unit,
     onAccountClick: (Account) -> Unit,
     onToggleShowBalance: (Boolean) -> Unit,
     contentPadding: PaddingValues
@@ -119,13 +118,22 @@ fun AccountsScreen(
     val totalAssets = remember(accounts) { accounts.filter { it.balance >= 0.0 }.sumOf { it.balance } }
     val totalLiabilities = remember(accounts) { accounts.filter { it.balance < 0.0 }.sumOf { -it.balance } }
     val netWorth = remember(accounts) { accounts.sumOf { it.balance } }
+    val animatedAssets = rememberAnimatedAmount(totalAssets)
+    val animatedLiabilities = rememberAnimatedAmount(totalLiabilities)
+    val animatedNetWorth = rememberAnimatedAmount(netWorth)
     val totalUnpaidBills = remember(bills) {
         bills.filter { it.billStatus != BillStatus.PAID }.sumOf { it.remainingDue }
     }
     val totalMonthlyEmis = remember(emis, accounts) {
-        val ccEmis = emis.filter { it.emiStatus == EmiStatus.ACTIVE }.sumOf { it.monthlyInstallment }
-        val loanEmis = accounts.filter { it.accountType == AccountType.LOAN }.sumOf { it.emiAmount ?: 0.0 }
-        ccEmis + loanEmis
+        val trackedEmis = emis.filter { it.emiStatus == EmiStatus.ACTIVE }.sumOf { it.monthlyInstallment }
+        val accountsWithTrackedEmis = emis.filter { it.emiStatus == EmiStatus.ACTIVE }.map { it.accountId }.toSet()
+        val standaloneAccountEmis = accounts
+            .filter {
+                (it.accountType == AccountType.LOAN || it.accountType == AccountType.CREDIT_LINE) &&
+                    it.id !in accountsWithTrackedEmis
+            }
+            .sumOf { it.emiAmount ?: 0.0 }
+        trackedEmis + standaloneAccountEmis
     }
 
     val grouped = remember(accounts) {
@@ -198,7 +206,9 @@ fun AccountsScreen(
                 shape = RoundedCornerShape(20.dp),
                 color = FinSurface,
                 border = BorderStroke(1.dp, FinBorderSubtle),
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .finEntrance(index = 0, initialOffsetY = 22f)
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Row(
@@ -210,7 +220,7 @@ fun AccountsScreen(
                             Text("NET WORTH", style = MaterialTheme.typography.labelSmall, color = FinTextSecondary)
                             Spacer(modifier = Modifier.height(2.dp))
                             Text(
-                                text = if (showBalance) formatMoney(netWorth, currency) else "$currency••••••",
+                                text = if (showBalance) formatMoney(animatedNetWorth, currency) else "$currency••••••",
                                 style = MaterialTheme.typography.headlineSmall,
                                 fontWeight = FontWeight.Bold,
                                 color = if (netWorth < 0 && showBalance) FinCoralRed else FinTextPrimary
@@ -247,7 +257,7 @@ fun AccountsScreen(
                                 Text("ASSETS", style = MaterialTheme.typography.labelSmall, color = FinMintGreen)
                                 Spacer(modifier = Modifier.height(2.dp))
                                 Text(
-                                    text = if (showBalance) formatMoney(totalAssets, currency) else "$currency•••",
+                                    text = if (showBalance) formatMoney(animatedAssets, currency) else "$currency•••",
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.Bold,
                                     color = FinTextPrimary,
@@ -265,7 +275,7 @@ fun AccountsScreen(
                                 Text("LIABILITIES", style = MaterialTheme.typography.labelSmall, color = FinCoralRed)
                                 Spacer(modifier = Modifier.height(2.dp))
                                 Text(
-                                    text = if (showBalance) formatMoney(totalLiabilities, currency) else "$currency•••",
+                                    text = if (showBalance) formatMoney(animatedLiabilities, currency) else "$currency•••",
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.Bold,
                                     color = FinTextPrimary,
@@ -289,7 +299,7 @@ fun AccountsScreen(
                                     modifier = Modifier.weight(1f)
                                 ) {
                                     Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
-                                        Text("CC BILLS DUE", style = MaterialTheme.typography.labelSmall, color = FinTextSecondary)
+                                        Text("BILLS DUE", style = MaterialTheme.typography.labelSmall, color = FinTextSecondary)
                                         Text(
                                             text = if (showBalance) formatMoneyCompact(totalUnpaidBills, currency) else "$currency•••",
                                             style = MaterialTheme.typography.titleSmall,
@@ -319,50 +329,6 @@ fun AccountsScreen(
                             }
                         }
                     }
-                }
-            }
-        }
-
-        // Import Paytm Statement PDF Banner
-        item {
-            Surface(
-                onClick = onImportPaytmClick,
-                shape = RoundedCornerShape(18.dp),
-                color = FinSkyBlueDim,
-                border = BorderStroke(1.dp, FinSkyBlue.copy(alpha = 0.35f)),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("accounts_import_paytm_btn")
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.UploadFile,
-                        contentDescription = null,
-                        tint = FinSkyBlue,
-                        modifier = Modifier.size(22.dp)
-                    )
-                    Spacer(modifier = Modifier.width(12.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Import Paytm Statement (PDF)",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = FinTextPrimary
-                        )
-                        Text(
-                            text = "Auto-detect linked banks & review before adding",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = FinTextSecondary
-                        )
-                    }
-                    Icon(
-                        imageVector = Icons.Rounded.ChevronRight,
-                        contentDescription = null,
-                        tint = FinSkyBlue
-                    )
                 }
             }
         }
@@ -461,7 +427,7 @@ fun AccountsScreen(
                         }
                     }
                 }
-            } else {
+            } else if (isSyncingLocal) {
                 Surface(
                     shape = RoundedCornerShape(16.dp),
                     color = FinMintGreenDim,
@@ -472,24 +438,15 @@ fun AccountsScreen(
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        if (isSyncingLocal) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(18.dp),
-                                color = FinMintGreen,
-                                strokeWidth = 2.dp
-                            )
-                        } else {
-                            Icon(
-                                imageVector = Icons.Rounded.CloudDone,
-                                contentDescription = null,
-                                tint = FinMintGreen,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            color = FinMintGreen,
+                            strokeWidth = 2.dp
+                        )
                         Spacer(modifier = Modifier.width(10.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = if (isSyncingLocal) "Syncing local data to Google..." else "Cloud sync active",
+                                text = "Syncing local data to Google...",
                                 style = MaterialTheme.typography.labelLarge,
                                 color = FinMintGreen
                             )
@@ -556,11 +513,15 @@ fun AccountsScreen(
 
                 items(list, key = { it.id }) { account ->
                     val tint = accountTypeColor(account.accountType)
-                    val cardSummary = if (account.accountType == AccountType.CREDIT_CARD) {
+                    val isCreditAccount = account.accountType == AccountType.CREDIT_CARD || account.accountType == AccountType.CREDIT_LINE
+                    val cardSummary = if (isCreditAccount) {
                         remember(account, emis, bills, transactions) {
                             computeCreditCardSummary(account, emis, bills, transactions)
                         }
                     } else null
+                    val accountActiveEmis = remember(emis, account.id) {
+                        emis.count { it.accountId == account.id && it.emiStatus == EmiStatus.ACTIVE }
+                    }
                     val subtitleParts = buildList {
                         account.counterparty?.takeIf { it.isNotBlank() }?.let { add(it) }
                         if (cardSummary != null) {
@@ -579,13 +540,29 @@ fun AccountsScreen(
                                 add("${cardSummary.activeEmiCount} EMI")
                             }
                         } else {
-                            account.creditLimit?.takeIf { it > 0.0 }?.let { limit ->
-                                val used = if (account.balance < 0) abs(account.balance) else 0.0
-                                val pct = ((used / limit) * 100).toInt().coerceIn(0, 100)
-                                add("$pct% left")
-                            }
-                            account.emiAmount?.takeIf { it > 0.0 && showBalance }?.let {
-                                add("EMI ${formatMoneyCompact(it, currency)}")
+                            if (account.accountType == AccountType.LOAN) {
+                                account.creditLimit?.takeIf { it > 0.0 }?.let { limit ->
+                                    val remaining = if (account.balance < 0) abs(account.balance) else 0.0
+                                    val paidPct = (((limit - remaining) / limit) * 100).toInt().coerceIn(0, 100)
+                                    add("$paidPct% repaid")
+                                }
+                                if (accountActiveEmis > 0) {
+                                    add("$accountActiveEmis EMI")
+                                } else {
+                                    account.emiAmount?.takeIf { it > 0.0 && showBalance }?.let {
+                                        add("EMI ${formatMoneyCompact(it, currency)}/mo")
+                                    }
+                                }
+                            } else if (account.accountType == AccountType.BORROWED) {
+                                add(if (account.balance < 0) "You owe" else "Settled")
+                            } else if (account.accountType == AccountType.LENT) {
+                                add(if (account.balance > 0) "Owed to you" else "Settled")
+                            } else {
+                                account.creditLimit?.takeIf { it > 0.0 }?.let { limit ->
+                                    val used = if (account.balance < 0) abs(account.balance) else 0.0
+                                    val leftPct = (((limit - used) / limit) * 100).toInt().coerceIn(0, 100)
+                                    add("$leftPct% left")
+                                }
                             }
                         }
                         account.dueDay?.let { add("Due $it") }
@@ -672,7 +649,7 @@ fun AccountsScreen(
             title = { Text("Managing all accounts", color = FinTextPrimary) },
             text = {
                 Text(
-                    "Track Cash, Bank Accounts, Wallets, Credit Cards, Loans, Borrowed (I owe), and Lent (owed to me) in one place. Liabilities are stored as negative balances so your Net Worth is always exact. Use Transfers to pay credit card bills, loan EMIs, or record repayments.",
+                    "Track Cash, Bank Accounts, Wallets, Credit Cards, Credit Lines, Loans & EMIs, Borrowed (I owe), and Lent (owed to me) in one place. Liabilities are stored as negative balances so your Net Worth is always exact. Use Transfers to pay bills, EMIs, or record repayments.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = FinTextSecondary
                 )

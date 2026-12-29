@@ -1,8 +1,16 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,6 +34,8 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material.icons.rounded.Visibility
@@ -53,17 +63,26 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.Account
+import com.example.data.RecurringTransaction
 import com.example.data.TransactionRecord
 import com.example.data.TransactionType
 import com.example.data.UserProfile
 import com.example.data.formatDateShort
 import com.example.data.formatMoney
 import com.example.data.formatMonthYear
+import com.example.data.formatRelativeDue
+import com.example.data.isRecurringDue
+import com.example.notifications.DetectedTransactionAlert
 import com.example.ui.components.EmptyLedgerCard
+import com.example.ui.components.FinPulseDot
 import com.example.ui.components.accountTypeColor
 import com.example.ui.components.accountTypeIcon
 import com.example.ui.components.categoryColor
 import com.example.ui.components.categoryIcon
+import com.example.ui.components.finEntrance
+import com.example.ui.components.finPressScale
+import com.example.ui.components.rememberAnimatedAmount
+import com.example.ui.theme.FinAmber
 import com.example.ui.theme.FinBg
 import com.example.ui.theme.FinBorder
 import com.example.ui.theme.FinBorderSubtle
@@ -86,14 +105,21 @@ fun HomeScreen(
     profile: UserProfile?,
     accounts: List<Account>,
     transactions: List<TransactionRecord>,
+    recurringRules: List<RecurringTransaction> = emptyList(),
+    pendingDetectedAlerts: List<DetectedTransactionAlert> = emptyList(),
     onQuickAdd: (TransactionType, Boolean) -> Unit,
     onOpenAccount: (Account) -> Unit,
     onOpenAiChat: () -> Unit,
     onOpenPaytmImport: () -> Unit,
+    onOpenRecurring: () -> Unit = {},
+    onOpenAutoDetect: () -> Unit = {},
+    onReviewDetectedAlert: (DetectedTransactionAlert) -> Unit = {},
     onToggleShowBalance: (Boolean) -> Unit,
     onEditTransaction: (TransactionRecord) -> Unit,
+    onCopyTransaction: (TransactionRecord) -> Unit = {},
     onDeleteTransaction: (TransactionRecord) -> Unit,
     onSeeAllAccounts: () -> Unit,
+    onViewAllTransactions: () -> Unit,
     contentPadding: PaddingValues
 ) {
     val currency = profile?.currencySymbol ?: "₹"
@@ -103,12 +129,22 @@ fun HomeScreen(
     val nowCal = remember { Calendar.getInstance() }
     val curYear = nowCal.get(Calendar.YEAR)
     val curMonth = nowCal.get(Calendar.MONTH)
+    val curDayOfYear = nowCal.get(Calendar.DAY_OF_YEAR)
 
     val monthTx = remember(transactions, curYear, curMonth) {
         transactions.filter { tx ->
             val c = Calendar.getInstance().apply { timeInMillis = tx.timestampEpochMs }
             c.get(Calendar.YEAR) == curYear && c.get(Calendar.MONTH) == curMonth
         }
+    }
+    val todayTx = remember(transactions, curYear, curDayOfYear) {
+        transactions.filter { tx ->
+            val c = Calendar.getInstance().apply { timeInMillis = tx.timestampEpochMs }
+            c.get(Calendar.YEAR) == curYear && c.get(Calendar.DAY_OF_YEAR) == curDayOfYear
+        }
+    }
+    val todaySpent = remember(todayTx) {
+        todayTx.filter { it.transactionType == TransactionType.EXPENSE }.sumOf { it.amount }
     }
     val monthSpending = remember(monthTx) {
         monthTx.filter { it.transactionType == TransactionType.EXPENSE }.sumOf { it.amount }
@@ -117,6 +153,15 @@ fun HomeScreen(
         monthTx.filter { it.transactionType == TransactionType.INCOME }.sumOf { it.amount }
     }
     val budget = profile?.monthlyBudget ?: 0.0
+
+    val animatedTotalBalance = rememberAnimatedAmount(totalBalance)
+    val animatedMonthSpending = rememberAnimatedAmount(monthSpending)
+    val animatedMonthIncome = rememberAnimatedAmount(monthIncome)
+    val animatedBudgetRatio by animateFloatAsState(
+        targetValue = if (budget > 0.0) (monthSpending / budget).toFloat().coerceIn(0f, 1f) else 0f,
+        animationSpec = tween(durationMillis = 650, easing = FastOutSlowInEasing),
+        label = "home_budget_ratio"
+    )
 
     var selectedTxForDetail by remember { mutableStateOf<TransactionRecord?>(null) }
 
@@ -168,6 +213,7 @@ fun HomeScreen(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .finEntrance(index = 0, initialOffsetY = 24f)
                     .clip(RoundedCornerShape(24.dp))
                     .background(
                         Brush.linearGradient(
@@ -194,11 +240,17 @@ fun HomeScreen(
                             color = FinTextSecondary
                         )
                         Spacer(modifier = Modifier.height(6.dp))
-                        Text(
-                            text = if (showBalance) formatMoney(totalBalance, currency) else "$currency••••••",
-                            style = MaterialTheme.typography.displaySmall,
-                            color = FinTextPrimary
-                        )
+                        AnimatedContent(
+                            targetState = showBalance,
+                            transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(140)) },
+                            label = "home_balance_visibility"
+                        ) { visible ->
+                            Text(
+                                text = if (visible) formatMoney(animatedTotalBalance, currency) else "$currency••••••",
+                                style = MaterialTheme.typography.displaySmall,
+                                color = FinTextPrimary
+                            )
+                        }
                         Spacer(modifier = Modifier.height(16.dp))
                         Surface(
                             shape = RoundedCornerShape(16.dp),
@@ -219,7 +271,7 @@ fun HomeScreen(
                                     )
                                     Spacer(modifier = Modifier.height(2.dp))
                                     Text(
-                                        text = if (showBalance) formatMoney(monthSpending, currency) else "$currency•••",
+                                        text = if (showBalance) formatMoney(animatedMonthSpending, currency) else "$currency•••",
                                         style = MaterialTheme.typography.titleMedium,
                                         color = FinTextPrimary
                                     )
@@ -232,7 +284,7 @@ fun HomeScreen(
                                     )
                                     Spacer(modifier = Modifier.height(2.dp))
                                     Text(
-                                        text = if (showBalance) formatMoney(monthIncome, currency) else "$currency•••",
+                                        text = if (showBalance) formatMoney(animatedMonthIncome, currency) else "$currency•••",
                                         style = MaterialTheme.typography.titleMedium,
                                         color = FinTextPrimary
                                     )
@@ -242,7 +294,6 @@ fun HomeScreen(
 
                         if (budget > 0.0) {
                             Spacer(modifier = Modifier.height(14.dp))
-                            val ratio = (monthSpending / budget).toFloat().coerceIn(0f, 1f)
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween
@@ -253,15 +304,15 @@ fun HomeScreen(
                                     color = FinTextSecondary
                                 )
                                 Text(
-                                    text = "${(ratio * 100).toInt()}% of ${formatMoney(budget, currency)}",
+                                    text = "${(animatedBudgetRatio * 100).toInt()}% of ${formatMoney(budget, currency)}",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = if (ratio > 0.9f) FinCoralRed else FinSkyBlue
+                                    color = if (animatedBudgetRatio > 0.9f) FinCoralRed else FinSkyBlue
                                 )
                             }
                             Spacer(modifier = Modifier.height(6.dp))
                             LinearProgressIndicator(
-                                progress = { ratio },
-                                color = if (ratio > 0.9f) FinCoralRed else FinSkyBlue,
+                                progress = { animatedBudgetRatio },
+                                color = if (animatedBudgetRatio > 0.9f) FinCoralRed else FinSkyBlue,
                                 trackColor = FinSurfaceMuted,
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -334,7 +385,7 @@ fun HomeScreen(
                                 color = FinTextPrimary
                             )
                             Text(
-                                text = "One sentence and it's logged with AI.",
+                                text = "Voice up to 3 min • Entries, accounts & bills.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = FinTextSecondary
                             )
@@ -408,14 +459,14 @@ fun HomeScreen(
                             Spacer(modifier = Modifier.width(8.dp))
                             Column {
                                 Text(
-                                    "Import PDF",
+                                    "AI Import",
                                     style = MaterialTheme.typography.labelLarge,
                                     color = FinTextPrimary,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    "Paytm statement",
+                                    "PDF & images",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = FinTextSecondary,
                                     maxLines = 1,
@@ -499,32 +550,256 @@ fun HomeScreen(
             }
         }
 
-        // Recent Transactions
-        item {
-            Text(
-                text = "Recent transactions",
-                style = MaterialTheme.typography.titleMedium,
-                color = FinTextPrimary
-            )
+        // Auto-Detected Pending Alerts Banner
+        if (pendingDetectedAlerts.isNotEmpty()) {
+            item {
+                val latest = pendingDetectedAlerts.first()
+                val latestPrefix = if (latest.transactionType == TransactionType.INCOME) "+" else "-"
+                val latestColor = if (latest.transactionType == TransactionType.INCOME) FinMintGreen else FinCoralRed
+                Surface(
+                    onClick = {
+                        if (pendingDetectedAlerts.size == 1) onReviewDetectedAlert(latest)
+                        else onOpenAutoDetect()
+                    },
+                    shape = RoundedCornerShape(18.dp),
+                    color = FinAmber.copy(alpha = 0.12f),
+                    border = BorderStroke(1.dp, FinAmber.copy(alpha = 0.45f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("home_detected_alerts_card")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(FinAmber.copy(alpha = 0.2f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.NotificationsActive,
+                                contentDescription = "Detected transactions",
+                                tint = FinAmber,
+                                modifier = Modifier.size(19.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                FinPulseDot(color = FinAmber, size = 7.dp)
+                                Text(
+                                    text = if (pendingDetectedAlerts.size == 1) {
+                                        "1 payment detected"
+                                    } else {
+                                        "${pendingDetectedAlerts.size} payments detected"
+                                    },
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = FinAmber
+                                )
+                            }
+                            Text(
+                                text = "${latest.merchant.ifBlank { latest.suggestedCategory }} • ${latest.sourceApp} • Tap to add",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = FinTextSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Text(
+                            text = if (showBalance) "$latestPrefix${formatMoney(latest.amount, currency)}" else "$currency•••",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = latestColor
+                        )
+                    }
+                }
+            }
         }
 
-        if (transactions.isEmpty()) {
+        // Upcoming Recurring Transactions Card
+        if (recurringRules.isNotEmpty()) {
             item {
-                EmptyLedgerCard(
-                    icon = Icons.AutoMirrored.Rounded.ReceiptLong,
-                    title = "No transactions yet",
-                    subtitle = "Tap + below or try \"Say it or type it\" to log your first entry.",
-                    actionLabel = "Add transaction",
-                    onAction = { onQuickAdd(TransactionType.EXPENSE, false) }
-                )
+                val nowMs = remember(recurringRules) { System.currentTimeMillis() }
+                val activeRules = remember(recurringRules) { recurringRules.filter { it.active } }
+                val dueCount = remember(recurringRules, nowMs) {
+                    recurringRules.count { isRecurringDue(it, nowMs) }
+                }
+                val nextRule = remember(activeRules) {
+                    activeRules.minByOrNull { it.nextDueTimestampMs }
+                }
+                val nextAmountColor = when (nextRule?.transactionType) {
+                    TransactionType.EXPENSE -> FinCoralRed
+                    TransactionType.INCOME -> FinMintGreen
+                    TransactionType.TRANSFER -> FinSkyBlue
+                    else -> FinTextPrimary
+                }
+                val nextPrefix = when (nextRule?.transactionType) {
+                    TransactionType.EXPENSE -> "-"
+                    TransactionType.INCOME -> "+"
+                    else -> ""
+                }
+                Surface(
+                    onClick = onOpenRecurring,
+                    shape = RoundedCornerShape(18.dp),
+                    color = FinSurface,
+                    border = BorderStroke(
+                        1.dp,
+                        if (dueCount > 0) FinAmber.copy(alpha = 0.45f) else FinBorderSubtle
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("home_recurring_card")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (dueCount > 0) FinAmber.copy(alpha = 0.14f) else FinVioletBg),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Repeat,
+                                contentDescription = "Recurring transactions",
+                                tint = if (dueCount > 0) FinAmber else FinViolet,
+                                modifier = Modifier.size(19.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = "Recurring",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = FinTextPrimary
+                                )
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (dueCount > 0) FinAmber.copy(alpha = 0.16f) else FinSurfaceMuted
+                                ) {
+                                    Text(
+                                        text = if (dueCount > 0) {
+                                            "$dueCount due"
+                                        } else {
+                                            "${activeRules.size} active"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (dueCount > 0) FinAmber else FinTextSecondary,
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = if (nextRule != null) {
+                                    "Next: ${nextRule.title} • ${formatRelativeDue(nextRule.nextDueTimestampMs, nowMs)}"
+                                } else {
+                                    "All schedules paused • Tap to manage"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = FinTextSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        if (nextRule != null) {
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Text(
+                                text = if (showBalance) "$nextPrefix${formatMoney(nextRule.amount, currency)}" else "$currency•••",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = nextAmountColor
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Today's Transactions
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Today's transactions",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = FinTextPrimary
+                    )
+                    if (todayTx.isNotEmpty()) {
+                        val meta = buildString {
+                            append("${todayTx.size} ${if (todayTx.size == 1) "entry" else "entries"}")
+                            if (showBalance && todaySpent > 0.0) {
+                                append(" • Spent ${formatMoney(todaySpent, currency)}")
+                            }
+                        }
+                        Text(
+                            text = meta,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = FinTextSecondary
+                        )
+                    }
+                }
+                TextButton(
+                    onClick = onViewAllTransactions,
+                    modifier = Modifier.testTag("home_view_all_transactions")
+                ) {
+                    Text(
+                        text = "View all",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = FinSkyBlue
+                    )
+                }
+            }
+        }
+
+        if (todayTx.isEmpty()) {
+            item {
+                if (transactions.isEmpty()) {
+                    EmptyLedgerCard(
+                        icon = Icons.AutoMirrored.Rounded.ReceiptLong,
+                        title = "No transactions yet",
+                        subtitle = "Tap + below or try \"Say it or type it\" to log your first entry.",
+                        actionLabel = "Add transaction",
+                        onAction = { onQuickAdd(TransactionType.EXPENSE, false) }
+                    )
+                } else {
+                    EmptyLedgerCard(
+                        icon = Icons.AutoMirrored.Rounded.ReceiptLong,
+                        title = "No transactions today",
+                        subtitle = "You have ${transactions.size} earlier ${if (transactions.size == 1) "entry" else "entries"}. Tap View all to browse, search, and filter.",
+                        actionLabel = "View all transactions",
+                        onAction = onViewAllTransactions
+                    )
+                }
             }
         } else {
-            items(transactions.take(15), key = { it.id }) { tx ->
+            items(todayTx, key = { it.id }) { tx ->
                 TransactionRowCard(
                     tx = tx,
                     currency = currency,
                     showBalance = showBalance,
-                    onClick = { selectedTxForDetail = tx }
+                    onClick = { selectedTxForDetail = tx },
+                    modifier = Modifier.animateItem()
                 )
             }
         }
@@ -540,6 +815,10 @@ fun HomeScreen(
                 selectedTxForDetail = null
                 onEditTransaction(toEdit)
             },
+            onCopy = { toCopy ->
+                selectedTxForDetail = null
+                onCopyTransaction(toCopy)
+            },
             onDelete = onDeleteTransaction
         )
     }
@@ -553,12 +832,14 @@ private fun QuickActionPill(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val interactionSource = remember { MutableInteractionSource() }
     Surface(
         onClick = onClick,
+        interactionSource = interactionSource,
         shape = RoundedCornerShape(16.dp),
         color = FinSurface,
         border = BorderStroke(1.dp, FinBorderSubtle),
-        modifier = modifier
+        modifier = modifier.finPressScale(interactionSource, pressedScale = 0.94f)
     ) {
         Column(
             modifier = Modifier.padding(vertical = 12.dp, horizontal = 8.dp),
@@ -594,8 +875,10 @@ fun TransactionRowCard(
     tx: TransactionRecord,
     currency: String,
     showBalance: Boolean,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
+    val interactionSource = remember { MutableInteractionSource() }
     val iconColor = categoryColor(tx.category)
     val amountColor = when (tx.transactionType) {
         TransactionType.EXPENSE -> FinCoralRed
@@ -613,10 +896,15 @@ fun TransactionRowCard(
         shape = RoundedCornerShape(16.dp),
         color = FinSurface,
         border = BorderStroke(1.dp, FinBorderSubtle),
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
+            .finPressScale(interactionSource, pressedScale = 0.98f)
             .clip(RoundedCornerShape(16.dp))
-            .clickable(onClick = onClick)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick
+            )
     ) {
         Row(
             modifier = Modifier
@@ -654,13 +942,26 @@ fun TransactionRowCard(
                 } else {
                     "${formatDateShort(tx.timestampEpochMs)} • ${tx.accountName}"
                 }
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = FinTextSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    if (!tx.recurringId.isNullOrBlank()) {
+                        Icon(
+                            imageVector = Icons.Rounded.Repeat,
+                            contentDescription = "Auto-posted recurring transaction",
+                            tint = FinViolet,
+                            modifier = Modifier.size(12.dp)
+                        )
+                    }
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = FinTextSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
             Spacer(modifier = Modifier.width(10.dp))
             Text(

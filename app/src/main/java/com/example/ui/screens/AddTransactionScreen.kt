@@ -12,8 +12,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -40,12 +38,12 @@ import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Calculate
 import androidx.compose.material.icons.rounded.CalendarMonth
-import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.HelpOutline
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Payments
+import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.Save
-import androidx.compose.material.icons.rounded.Tag
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DatePicker
@@ -56,6 +54,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TimePicker
@@ -65,7 +65,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -84,19 +83,35 @@ import coil.compose.AsyncImage
 import com.example.data.Account
 import com.example.data.EXPENSE_CATEGORIES
 import com.example.data.INCOME_CATEGORIES
-import com.example.data.PRESET_TAGS
+import com.example.data.PlannedAiOperation
+import com.example.data.RecordedVoiceClip
+import com.example.data.RecurringFrequency
+import com.example.data.SavedVoiceRecording
 import com.example.data.TransactionRecord
 import com.example.data.TransactionType
+import com.example.data.advanceDueTimestampMs
+import com.example.data.extractDayOfMonth
 import com.example.data.formatDateFull
 import com.example.data.formatTime12h
+import com.example.data.isSafeLocalAttachmentUri
+import com.example.data.normalizeRecurringDateMs
+import com.example.data.suggestedCategories
+import com.example.notifications.DetectedTransactionAlert
+import com.example.notifications.PaymentAlertParser
 import com.example.ui.components.FinCircleIconButton
+import com.example.ui.components.FinRevealSection
 import com.example.ui.components.SegmentedPillBar
+import com.example.ui.components.categoryColor
 import com.example.ui.components.categoryIcon
+import com.example.ui.components.finEntrance
+import com.example.ui.components.finPressScale
+import com.example.ui.theme.FinAmber
 import com.example.ui.theme.FinBg
 import com.example.ui.theme.FinBorder
 import com.example.ui.theme.FinCoralRed
 import com.example.ui.theme.FinOnWhite
 import com.example.ui.theme.FinSkyBlue
+import com.example.ui.theme.FinSkyBlueDim
 import com.example.ui.theme.FinSurfaceElevated
 import com.example.ui.theme.FinSurfaceMuted
 import com.example.ui.theme.FinTextPrimary
@@ -111,19 +126,32 @@ import java.util.Calendar
 import java.util.Locale
 import java.util.TimeZone
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AddTransactionScreen(
     accounts: List<Account>,
+    recentTransactions: List<TransactionRecord> = emptyList(),
     currencySymbol: String,
     showBalance: Boolean,
     initialType: TransactionType = TransactionType.EXPENSE,
     initialAccountId: String? = null,
     editingTransaction: TransactionRecord? = null,
+    copyFromTransaction: TransactionRecord? = null,
+    prefillAlert: DetectedTransactionAlert? = null,
     openAiOnStart: Boolean = false,
     isSaving: Boolean,
     aiParseState: AiParseState,
-    onParseWithAi: (String) -> Unit,
+    savedVoiceRecordings: List<SavedVoiceRecording> = emptyList(),
+    onAnalyzeAi: (RecordedVoiceClip?, String) -> Unit,
+    onSaveNewVoiceClip: (RecordedVoiceClip) -> Unit = {},
+    onDeleteSavedVoiceRecording: (SavedVoiceRecording) -> Unit = {},
+    onRetryAi: () -> Unit,
+    onTogglePlanOp: (String) -> Unit,
+    onUpdatePlanOp: (PlannedAiOperation) -> Unit,
+    onSetAllPlanOpsSelected: (Boolean) -> Unit,
+    onExecuteAiPlan: (List<PlannedAiOperation>) -> Unit,
+    onUsePlanOpInForm: (PlannedAiOperation) -> Unit,
+    onOpenAiChat: () -> Unit,
     onClearAiState: () -> Unit,
     onToggleShowBalance: (Boolean) -> Unit,
     onManageAccounts: () -> Unit,
@@ -135,9 +163,9 @@ fun AddTransactionScreen(
         sourceAccount: Account,
         destinationAccount: Account?,
         note: String?,
-        tags: List<String>,
         attachmentUri: String?,
-        timestampEpochMs: Long
+        timestampEpochMs: Long,
+        repeatFrequency: RecurringFrequency?
     ) -> Unit
 ) {
     BackHandler(onBack = onBack)
@@ -149,57 +177,75 @@ fun AddTransactionScreen(
         listOf(TransactionType.EXPENSE, TransactionType.INCOME, TransactionType.TRANSFER)
     }
 
-    var selectedType by remember(editingTransaction?.id) {
+    val formKey = editingTransaction?.id ?: copyFromTransaction?.id?.let { "copy_$it" } ?: prefillAlert?.id
+
+    var selectedType by remember(formKey) {
         mutableStateOf(
             when {
-                editingTransaction == null -> if (initialType in typeOptions) initialType else TransactionType.EXPENSE
-                editingTransaction.transactionType in typeOptions -> editingTransaction.transactionType
-                else -> TransactionType.ADJUSTMENT
+                editingTransaction != null -> {
+                    if (editingTransaction.transactionType in typeOptions) editingTransaction.transactionType
+                    else TransactionType.ADJUSTMENT
+                }
+                copyFromTransaction != null -> {
+                    if (copyFromTransaction.transactionType in typeOptions) copyFromTransaction.transactionType
+                    else TransactionType.EXPENSE
+                }
+                prefillAlert != null -> prefillAlert.transactionType
+                else -> if (initialType in typeOptions) initialType else TransactionType.EXPENSE
             }
         )
     }
-    var timestampMs by remember(editingTransaction?.id) {
-        mutableLongStateOf(editingTransaction?.timestampEpochMs ?: System.currentTimeMillis())
+    var timestampMs by remember(formKey) {
+        mutableLongStateOf(
+            editingTransaction?.timestampEpochMs
+                ?: prefillAlert?.timestampEpochMs
+                ?: System.currentTimeMillis()
+        )
     }
-    var amountText by remember(editingTransaction?.id) {
+    var amountText by remember(formKey) {
         mutableStateOf(
-            editingTransaction?.amount?.let { amt ->
+            (editingTransaction?.amount ?: copyFromTransaction?.amount ?: prefillAlert?.amount)?.let { amt ->
                 if (amt % 1.0 == 0.0) amt.toLong().toString()
                 else String.format(Locale.US, "%.2f", amt)
             }.orEmpty()
         )
     }
-    var selectedCategory by remember(editingTransaction?.id) {
+    var selectedCategory by remember(formKey) {
         mutableStateOf(
             editingTransaction?.category?.ifBlank { "Shopping" }
+                ?: copyFromTransaction?.category?.ifBlank { null }
+                ?: prefillAlert?.suggestedCategory?.ifBlank { null }
                 ?: if (selectedType == TransactionType.INCOME) "Salary" else "Shopping"
         )
     }
-    var sourceAccount by remember(accounts, editingTransaction?.id) {
+    var sourceAccount by remember(accounts, formKey) {
         mutableStateOf(
             editingTransaction?.let { tx -> accounts.firstOrNull { it.id == tx.accountId } }
+                ?: copyFromTransaction?.let { tx -> accounts.firstOrNull { it.id == tx.accountId } }
+                ?: prefillAlert?.let { PaymentAlertParser.matchAccount(it, accounts) }
                 ?: accounts.firstOrNull { it.id == initialAccountId }
                 ?: accounts.firstOrNull()
         )
     }
-    var destinationAccount by remember(accounts, editingTransaction?.id) {
+    var destinationAccount by remember(accounts, formKey) {
         mutableStateOf(
             editingTransaction?.toAccountId?.let { dstId -> accounts.firstOrNull { it.id == dstId } }
+                ?: copyFromTransaction?.toAccountId?.let { dstId -> accounts.firstOrNull { it.id == dstId } }
                 ?: accounts.firstOrNull { it.id != sourceAccount?.id }
                 ?: accounts.firstOrNull()
         )
     }
-    var noteText by remember(editingTransaction?.id) { mutableStateOf(editingTransaction?.note.orEmpty()) }
-    var customTagInput by remember { mutableStateOf("") }
-    val selectedTags = remember(editingTransaction?.id) {
-        mutableStateListOf<String>().apply {
-            editingTransaction?.tags?.let { addAll(it) }
-        }
+    var noteText by remember(formKey) {
+        mutableStateOf(
+            editingTransaction?.note
+                ?: copyFromTransaction?.note
+                ?: prefillAlert?.merchant.orEmpty()
+        )
     }
-    var attachmentUri by remember(editingTransaction?.id) {
+    var attachmentUri by remember(formKey) {
         mutableStateOf(
             editingTransaction?.attachmentUri
-                ?.takeIf { it.isNotBlank() }
+                ?.takeIf { isSafeLocalAttachmentUri(it) }
                 ?.let { runCatching { Uri.parse(it) }.getOrNull() }
         )
     }
@@ -211,8 +257,13 @@ fun AddTransactionScreen(
     var showSourceAccountSheet by remember { mutableStateOf(false) }
     var showDestAccountSheet by remember { mutableStateOf(false) }
     var showAiSheet by remember { mutableStateOf(openAiOnStart) }
-    var showTagHelp by remember { mutableStateOf(false) }
+    var makeRecurring by remember(formKey) { mutableStateOf(false) }
+    var repeatFrequency by remember(formKey) { mutableStateOf(RecurringFrequency.MONTHLY) }
     var validationError by remember { mutableStateOf<String?>(null) }
+
+    val quickCategoryChips = remember(selectedType, recentTransactions) {
+        suggestedCategories(selectedType, recentTransactions, limit = 6)
+    }
 
     LaunchedEffect(aiParseState) {
         if (aiParseState is AiParseState.Success) {
@@ -225,14 +276,13 @@ fun AddTransactionScreen(
             }
             selectedCategory = draft.category
             noteText = draft.note
-            selectedTags.clear()
-            draft.tags.forEach { t -> if (selectedTags.size < 10) selectedTags.add(t) }
             draft.accountNameHint?.let { hint ->
                 accounts.firstOrNull { it.name.contains(hint, ignoreCase = true) }?.let { sourceAccount = it }
             }
             draft.toAccountNameHint?.let { hint ->
                 accounts.firstOrNull { it.name.contains(hint, ignoreCase = true) }?.let { destinationAccount = it }
             }
+            draft.timestampEpochMs?.let { timestampMs = it }
             showAiSheet = false
             onClearAiState()
             validationError = null
@@ -242,8 +292,6 @@ fun AddTransactionScreen(
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri -> if (uri != null) attachmentUri = uri }
-
-    val allTagOptions = remember(selectedTags.toList()) { (PRESET_TAGS + selectedTags).distinct() }
 
     Box(
         modifier = Modifier
@@ -272,10 +320,92 @@ fun AddTransactionScreen(
                 )
                 Spacer(modifier = Modifier.width(12.dp))
                 Text(
-                    text = if (isEditing) "Edit transaction" else "Add transaction",
+                    text = when {
+                        isEditing -> "Edit transaction"
+                        copyFromTransaction != null -> "Copy transaction"
+                        else -> "Add transaction"
+                    },
                     style = MaterialTheme.typography.titleLarge,
                     color = FinTextPrimary
                 )
+            }
+
+            if (!isEditing && copyFromTransaction != null) {
+                Spacer(modifier = Modifier.height(14.dp))
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = FinSkyBlueDim,
+                    border = BorderStroke(1.dp, FinSkyBlue.copy(alpha = 0.45f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .finEntrance(index = 0)
+                        .testTag("copy_prefill_banner")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.ContentCopy,
+                            contentDescription = null,
+                            tint = FinSkyBlue,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Copied from ${copyFromTransaction.note?.ifBlank { copyFromTransaction.category } ?: copyFromTransaction.category}",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = FinSkyBlue
+                            )
+                            Text(
+                                text = "Date & time set to now. Review details and tap Save.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = FinTextSecondary
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (!isEditing && prefillAlert != null) {
+                Spacer(modifier = Modifier.height(14.dp))
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = FinAmber.copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, FinAmber.copy(alpha = 0.45f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .finEntrance(index = 0)
+                        .testTag("autodetect_prefill_banner")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.NotificationsActive,
+                            contentDescription = null,
+                            tint = FinAmber,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Auto-detected from ${prefillAlert.sourceApp}",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = FinAmber
+                            )
+                            Text(
+                                text = "Review the pre-filled details below and tap Save.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = FinTextSecondary
+                            )
+                        }
+                    }
+                }
             }
 
             if (!isEditing) {
@@ -307,7 +437,7 @@ fun AddTransactionScreen(
                                 color = FinTextPrimary
                             )
                             Text(
-                                text = "One sentence and it's logged.",
+                                text = "Voice up to 3 min • Multiple actions at once.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = FinTextSecondary
                             )
@@ -467,13 +597,52 @@ fun AddTransactionScreen(
             } else {
                 FormPickerRow(
                     icon = categoryIcon(selectedCategory),
-                    label = "Category",
+                    label = "Category (tap to search & browse all)",
                     value = selectedCategory,
                     enabled = !isEditingAdjustment,
                     onClick = { showCategorySheet = true },
                     testTag = "tx_category_row"
                 )
-                Spacer(modifier = Modifier.height(8.dp))
+                if (!isEditingAdjustment && quickCategoryChips.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    androidx.compose.foundation.lazy.LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        items(quickCategoryChips.size, key = { "chip_${quickCategoryChips[it]}" }) { idx ->
+                            val cat = quickCategoryChips[idx]
+                            val isSelected = cat == selectedCategory
+                            val tint = categoryColor(cat)
+                            Surface(
+                                onClick = { selectedCategory = cat },
+                                shape = RoundedCornerShape(20.dp),
+                                color = if (isSelected) tint.copy(alpha = 0.2f) else FinSurfaceElevated,
+                                border = BorderStroke(1.dp, if (isSelected) tint else FinBorder),
+                                modifier = Modifier.testTag("tx_quick_cat_${cat.lowercase().replace(" ", "_")}")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = categoryIcon(cat),
+                                        contentDescription = null,
+                                        tint = tint,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = cat,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (isSelected) FinTextPrimary else FinTextSecondary
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(10.dp))
                 FormPickerRow(
                     icon = Icons.Rounded.Payments,
                     label = "Payment mode",
@@ -521,107 +690,7 @@ fun AddTransactionScreen(
                 }
             }
 
-            Spacer(modifier = Modifier.height(16.dp))
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Box(modifier = Modifier.size(32.dp), contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = Icons.Rounded.Tag,
-                        contentDescription = null,
-                        tint = FinSkyBlue,
-                        modifier = Modifier.size(22.dp)
-                    )
-                }
-                Spacer(modifier = Modifier.width(12.dp))
-                Box(modifier = Modifier.weight(1f)) {
-                    if (customTagInput.isEmpty()) {
-                        Text(text = "Add tags", style = MaterialTheme.typography.bodyLarge, color = FinTextTertiary)
-                    }
-                    BasicTextField(
-                        value = customTagInput,
-                        onValueChange = { if (it.length <= 24) customTagInput = it },
-                        singleLine = true,
-                        textStyle = MaterialTheme.typography.bodyLarge.copy(color = FinTextPrimary),
-                        cursorBrush = SolidColor(FinWhite),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-                if (customTagInput.isNotBlank()) {
-                    TextButton(
-                        onClick = {
-                            val tag = customTagInput.trim()
-                            if (tag.isNotEmpty() && tag !in selectedTags && selectedTags.size < 10) {
-                                selectedTags.add(tag)
-                            }
-                            customTagInput = ""
-                        }
-                    ) {
-                        Text("Add", color = FinSkyBlue)
-                    }
-                } else {
-                    IconButton(onClick = { showTagHelp = true }) {
-                        Icon(
-                            imageVector = Icons.Rounded.HelpOutline,
-                            contentDescription = "About tags",
-                            tint = FinTextSecondary,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(8.dp))
-
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.padding(start = 44.dp)
-            ) {
-                allTagOptions.forEach { tag ->
-                    val selected = tag in selectedTags
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(20.dp))
-                            .background(if (selected) FinSkyBlue else FinSurfaceElevated)
-                            .border(1.dp, if (selected) FinSkyBlue else FinBorder, RoundedCornerShape(20.dp))
-                            .clickable {
-                                if (selected) selectedTags.remove(tag)
-                                else if (selectedTags.size < 10) selectedTags.add(tag)
-                            }
-                            .padding(horizontal = 12.dp, vertical = 7.dp)
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            if (selected) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Check,
-                                    contentDescription = null,
-                                    tint = FinOnWhite,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                            } else {
-                                Box(
-                                    modifier = Modifier
-                                        .size(14.dp)
-                                        .clip(CircleShape)
-                                        .background(FinSurfaceMuted)
-                                )
-                            }
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = tag,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                color = if (selected) FinOnWhite else FinTextPrimary
-                            )
-                        }
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(22.dp))
+            Spacer(modifier = Modifier.height(18.dp))
 
             Row(
                 modifier = Modifier
@@ -663,7 +732,7 @@ fun AddTransactionScreen(
                 }
             }
 
-            attachmentUri?.let { uri ->
+            attachmentUri?.takeIf { isSafeLocalAttachmentUri(it.toString()) }?.let { uri ->
                 Spacer(modifier = Modifier.height(8.dp))
                 AsyncImage(
                     model = uri,
@@ -677,24 +746,113 @@ fun AddTransactionScreen(
                 )
             }
 
-            if (!validationError.isNullOrBlank()) {
-                Spacer(modifier = Modifier.height(14.dp))
+            if (!isEditing && !isEditingAdjustment) {
+                Spacer(modifier = Modifier.height(18.dp))
                 Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = FinCoralRed.copy(alpha = 0.14f),
-                    border = BorderStroke(1.dp, FinCoralRed.copy(alpha = 0.4f)),
+                    shape = RoundedCornerShape(16.dp),
+                    color = FinSurfaceElevated,
+                    border = BorderStroke(1.dp, if (makeRecurring) FinSkyBlue.copy(alpha = 0.5f) else FinBorder),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text(
-                        text = validationError.orEmpty(),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = FinCoralRed,
-                        modifier = Modifier.padding(12.dp)
-                    )
+                    Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Repeat,
+                                contentDescription = null,
+                                tint = FinSkyBlue,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Repeat automatically",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = FinTextPrimary
+                                )
+                                Text(
+                                    text = if (makeRecurring) {
+                                        val nextMs = advanceDueTimestampMs(
+                                            normalizeRecurringDateMs(timestampMs),
+                                            repeatFrequency,
+                                            extractDayOfMonth(timestampMs)
+                                        )
+                                        "Next auto-post: ${formatDateFull(nextMs)}"
+                                    } else {
+                                        "Great for subscriptions, bills & salary"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = FinTextSecondary
+                                )
+                            }
+                            Switch(
+                                checked = makeRecurring,
+                                onCheckedChange = { makeRecurring = it },
+                                modifier = Modifier.testTag("tx_repeat_switch"),
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = FinOnWhite,
+                                    checkedTrackColor = FinWhite,
+                                    uncheckedThumbColor = FinTextSecondary,
+                                    uncheckedTrackColor = FinSurfaceMuted,
+                                    uncheckedBorderColor = FinBorder
+                                )
+                            )
+                        }
+                        FinRevealSection(visible = makeRecurring) {
+                            Column {
+                                Spacer(modifier = Modifier.height(10.dp))
+                                androidx.compose.foundation.lazy.LazyRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    items(RecurringFrequency.entries.size, key = { RecurringFrequency.entries[it].name }) { idx ->
+                                        val freq = RecurringFrequency.entries[idx]
+                                        val selected = freq == repeatFrequency
+                                        Surface(
+                                            onClick = { repeatFrequency = freq },
+                                            shape = RoundedCornerShape(18.dp),
+                                            color = if (selected) FinWhite else FinSurfaceMuted,
+                                            border = BorderStroke(1.dp, if (selected) FinWhite else FinBorder)
+                                        ) {
+                                            Text(
+                                                text = freq.label,
+                                                style = MaterialTheme.typography.labelLarge,
+                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                                color = if (selected) FinOnWhite else FinTextPrimary,
+                                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            FinRevealSection(visible = !validationError.isNullOrBlank()) {
+                Column {
+                    Spacer(modifier = Modifier.height(14.dp))
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = FinCoralRed.copy(alpha = 0.14f),
+                        border = BorderStroke(1.dp, FinCoralRed.copy(alpha = 0.4f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = validationError.orEmpty(),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = FinCoralRed,
+                            modifier = Modifier.padding(12.dp)
+                        )
+                    }
                 }
             }
         }
 
+        val saveFabInteraction = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
         FloatingActionButton(
             onClick = {
                 if (isSaving) return@FloatingActionButton
@@ -726,11 +884,12 @@ fun AddTransactionScreen(
                     src,
                     if (selectedType == TransactionType.TRANSFER) destinationAccount else null,
                     noteText.takeIf { it.isNotBlank() },
-                    selectedTags.toList(),
                     attachmentUri?.toString(),
-                    timestampMs
+                    timestampMs,
+                    if (!isEditing && !isEditingAdjustment && makeRecurring) repeatFrequency else null
                 )
             },
+            interactionSource = saveFabInteraction,
             shape = CircleShape,
             containerColor = FinWhite,
             contentColor = FinOnWhite,
@@ -738,6 +897,7 @@ fun AddTransactionScreen(
                 .align(Alignment.BottomEnd)
                 .padding(20.dp)
                 .size(60.dp)
+                .finPressScale(saveFabInteraction, pressedScale = 0.90f)
                 .testTag("tx_save_fab")
         ) {
             if (isSaving) {
@@ -835,6 +995,8 @@ fun AddTransactionScreen(
         CategoryPickerSheet(
             categories = if (selectedType == TransactionType.INCOME) INCOME_CATEGORIES else EXPENSE_CATEGORIES,
             selectedCategory = selectedCategory,
+            transactionType = selectedType,
+            recentCategories = quickCategoryChips,
             onDismiss = { showCategorySheet = false },
             onSelect = {
                 selectedCategory = it
@@ -899,27 +1061,30 @@ fun AddTransactionScreen(
     if (showAiSheet) {
         AiQuickLogSheet(
             aiParseState = aiParseState,
-            onParse = onParseWithAi,
+            accounts = accounts,
+            currencySymbol = currencySymbol,
+            allowFormFill = true,
+            savedRecordings = savedVoiceRecordings,
+            onAnalyze = onAnalyzeAi,
+            onRetry = onRetryAi,
+            onSaveNewVoiceClip = onSaveNewVoiceClip,
+            onDeleteSavedRecording = onDeleteSavedVoiceRecording,
+            onToggleOperation = onTogglePlanOp,
+            onUpdateOperation = onUpdatePlanOp,
+            onSetAllSelected = onSetAllPlanOpsSelected,
+            onExecutePlan = { ops ->
+                onExecuteAiPlan(ops)
+            },
+            onUseInForm = onUsePlanOpInForm,
+            onOpenAiChat = {
+                showAiSheet = false
+                onClearAiState()
+                onOpenAiChat()
+            },
+            onResetState = onClearAiState,
             onDismiss = {
                 showAiSheet = false
                 onClearAiState()
-            }
-        )
-    }
-
-    if (showTagHelp) {
-        AlertDialog(
-            onDismissRequest = { showTagHelp = false },
-            containerColor = FinSurfaceElevated,
-            title = { Text("About tags", color = FinTextPrimary) },
-            text = {
-                Text(
-                    "Tags help you group entries across categories, such as marking trip expenses under \"vacation\".",
-                    color = FinTextSecondary
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = { showTagHelp = false }) { Text("Got it", color = FinWhite) }
             }
         )
     }

@@ -50,7 +50,7 @@
         },
         "type": {
           "type": "string",
-          "enum": ["CASH", "BANK_ACCOUNT", "WALLET", "CREDIT_CARD", "LOAN", "BORROWED", "LENT"],
+          "enum": ["CASH", "BANK_ACCOUNT", "WALLET", "CREDIT_CARD", "CREDIT_LINE", "LOAN", "BORROWED", "LENT"],
           "description": "Account category type."
         },
         "balance": {
@@ -294,10 +294,6 @@
           "type": "string",
           "description": "Optional description or memo."
         },
-        "tags": {
-          "type": "array",
-          "description": "Optional tags (max 10)."
-        },
         "attachmentUri": {
           "type": "string",
           "description": "Optional local photo attachment URI."
@@ -306,6 +302,10 @@
           "type": "string",
           "enum": ["CREDIT", "DEBIT"],
           "description": "Direction when type is ADJUSTMENT."
+        },
+        "recurringId": {
+          "type": "string",
+          "description": "Optional parent recurring rule document ID if auto-posted or posted from a recurring schedule."
         },
         "timestampEpochMs": {
           "type": "integer",
@@ -322,7 +322,35 @@
           "description": "Server timestamp written via FieldValue.serverTimestamp()."
         }
       },
-      "required": ["userId", "type", "amount", "category", "accountId", "accountName", "tags", "timestampEpochMs", "createdAt", "updatedAt"]
+      "required": ["userId", "type", "amount", "category", "accountId", "accountName", "timestampEpochMs", "createdAt", "updatedAt"]
+    },
+    "RecurringTransaction": {
+      "title": "RecurringTransaction",
+      "description": "A scheduled recurring expense, income, or transfer rule supporting automatic posting.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID." },
+        "title": { "type": "string", "description": "Display label such as Netflix, Rent, or Salary." },
+        "type": { "type": "string", "enum": ["EXPENSE", "INCOME", "TRANSFER"], "description": "Generated transaction type." },
+        "amount": { "type": "number", "description": "Positive recurring monetary amount." },
+        "category": { "type": "string", "description": "Category label." },
+        "accountId": { "type": "string", "description": "Primary or source account ID." },
+        "accountName": { "type": "string", "description": "Denormalized source account name." },
+        "toAccountId": { "type": "string", "description": "Destination account ID for transfers." },
+        "toAccountName": { "type": "string", "description": "Denormalized destination account name for transfers." },
+        "frequency": { "type": "string", "enum": ["DAILY", "WEEKLY", "MONTHLY", "QUARTERLY", "YEARLY"], "description": "Recurrence interval." },
+        "startTimestampMs": { "type": "integer", "description": "Initial start timestamp in epoch ms." },
+        "nextDueTimestampMs": { "type": "integer", "description": "Next scheduled due timestamp in epoch ms." },
+        "dayOfMonth": { "type": "integer", "description": "Optional anchor day of month (1-31) to prevent end-of-month drift." },
+        "lastPostedTimestampMs": { "type": "integer", "description": "Optional epoch ms of last posted occurrence." },
+        "active": { "type": "boolean", "description": "Whether the schedule is active or paused." },
+        "autoPost": { "type": "boolean", "description": "Whether due occurrences are automatically posted on app open." },
+        "note": { "type": "string", "description": "Optional memo copied to generated transactions." },
+        "occurrencesPosted": { "type": "integer", "description": "Count of occurrences posted from this rule." },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "title", "type", "amount", "category", "accountId", "accountName", "frequency", "startTimestampMs", "nextDueTimestampMs", "active", "autoPost", "occurrencesPosted", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -345,6 +373,10 @@
     "/users/{userId}/transactions/{transactionId}": {
       "schema": { "$ref": "#/entities/Transaction" },
       "description": "Per-user financial transactions and ledger entries."
+    },
+    "/users/{userId}/recurring/{recurringId}": {
+      "schema": { "$ref": "#/entities/RecurringTransaction" },
+      "description": "Per-user automatic recurring transaction rules."
     }
   }
 }

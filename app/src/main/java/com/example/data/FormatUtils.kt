@@ -3,6 +3,7 @@ package com.example.data
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.widget.Toast
 import java.text.DecimalFormat
 import java.text.DecimalFormatSymbols
@@ -133,8 +134,25 @@ fun evaluateSimpleExpression(raw: String): Double? {
     }
 }
 
-private fun csvEscape(raw: String): String =
-    raw.replace("\r", " ").replace("\n", " ").replace("\"", "\"\"")
+/**
+ * Allows only local content/resource URIs for receipt attachments,
+ * preventing unexpected remote fetches or arbitrary internal file reads.
+ */
+fun isSafeLocalAttachmentUri(raw: String?): Boolean {
+    val trimmed = raw?.trim().orEmpty()
+    if (trimmed.isEmpty() || trimmed.length > 500) return false
+    val scheme = runCatching { Uri.parse(trimmed).scheme?.lowercase(Locale.US) }.getOrNull()
+    return scheme == "content" || scheme == "android.resource"
+}
+
+private fun csvEscape(raw: String): String {
+    val singleLine = raw.replace("\r", " ").replace("\n", " ")
+    val neutralized = when (singleLine.firstOrNull()) {
+        '=', '+', '-', '@', '\t', '\r' -> "'$singleLine"
+        else -> singleLine
+    }
+    return neutralized.replace("\"", "\"\"")
+}
 
 fun shareCsvExport(
     context: Context,
@@ -142,7 +160,7 @@ fun shareCsvExport(
     periodLabel: String,
     currencySymbol: String
 ) {
-    val header = "Date,Time,Type,Category,Account,To Account,Amount ($currencySymbol),Note,Tags\n"
+    val header = "Date,Time,Type,Category,Account,To Account,Amount ($currencySymbol),Note\n"
     val body = transactions.joinToString("\n") { tx ->
         val date = formatDateFull(tx.timestampEpochMs)
         val time = formatTime12h(tx.timestampEpochMs)
@@ -150,9 +168,8 @@ fun shareCsvExport(
         val acc = csvEscape(tx.accountName)
         val toAcc = csvEscape(tx.toAccountName.orEmpty())
         val note = csvEscape(tx.note.orEmpty())
-        val tags = csvEscape(tx.tags.joinToString(";"))
         val safeAmt = if (tx.amount.isFinite()) tx.amount else 0.0
-        "$date,$time,${tx.type},\"$cat\",\"$acc\",\"$toAcc\",$safeAmt,\"$note\",\"$tags\""
+        "$date,$time,${tx.type},\"$cat\",\"$acc\",\"$toAcc\",$safeAmt,\"$note\""
     }
     val intent = Intent(Intent.ACTION_SEND).apply {
         type = "text/csv"

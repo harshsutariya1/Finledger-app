@@ -1,3 +1,6 @@
 <resources>
     <string name="app_name">FinLedger</string>
+    <string name="payment_listener_service_label">FinLedger Transaction Detector</string>
+    <string name="detected_channel_name">Detected transactions</string>
+    <string name="detected_channel_desc">Alerts when a bank, card, or UPI payment notification is detected so you can review and add it.</string>
 </resources>

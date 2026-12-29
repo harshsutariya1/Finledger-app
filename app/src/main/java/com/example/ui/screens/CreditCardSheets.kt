@@ -137,7 +137,9 @@ fun AddEmiSheet(
     var billingDayText by remember { mutableStateOf((cardAccount.statementDay ?: cardAccount.dueDay ?: 1).toString()) }
     var manualMonthlyText by remember { mutableStateOf("") }
     var userEditedMonthly by remember { mutableStateOf(false) }
-    var limitBlocked by remember { mutableStateOf(true) }
+    var limitBlocked by remember {
+        mutableStateOf(cardAccount.accountType == AccountType.CREDIT_CARD || cardAccount.accountType == AccountType.CREDIT_LINE)
+    }
     var noteText by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
 
@@ -173,7 +175,12 @@ fun AddEmiSheet(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("Add Credit Card EMI", style = MaterialTheme.typography.headlineSmall, color = FinTextPrimary)
+                    val heading = when (cardAccount.accountType) {
+                        AccountType.CREDIT_LINE -> "Add Credit Line EMI"
+                        AccountType.LOAN -> "Add Loan EMI"
+                        else -> "Add Credit Card EMI"
+                    }
+                    Text(heading, style = MaterialTheme.typography.headlineSmall, color = FinTextPrimary)
                     Text(cardAccount.name, style = MaterialTheme.typography.bodySmall, color = FinTextSecondary)
                 }
                 FinCircleIconButton(
@@ -300,39 +307,41 @@ fun AddEmiSheet(
                 )
             }
 
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = FinSurfaceMuted,
-                border = BorderStroke(1.dp, FinBorderSubtle),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically
+            if (cardAccount.accountType != AccountType.LOAN) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = FinSurfaceMuted,
+                    border = BorderStroke(1.dp, FinBorderSubtle),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            "Block credit limit",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = FinTextPrimary
-                        )
-                        Text(
-                            "Subtracts remaining principal from available credit limit until installments are paid.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = FinTextSecondary
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                "Block credit limit",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = FinTextPrimary
+                            )
+                            Text(
+                                "Subtracts remaining principal from available limit until installments are paid.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = FinTextSecondary
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Switch(
+                            checked = limitBlocked,
+                            onCheckedChange = { limitBlocked = it },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = FinOnWhite,
+                                checkedTrackColor = FinWhite,
+                                uncheckedThumbColor = FinTextSecondary,
+                                uncheckedTrackColor = FinBg
+                            )
                         )
                     }
-                    Spacer(modifier = Modifier.width(10.dp))
-                    Switch(
-                        checked = limitBlocked,
-                        onCheckedChange = { limitBlocked = it },
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = FinOnWhite,
-                            checkedTrackColor = FinWhite,
-                            uncheckedThumbColor = FinTextSecondary,
-                            uncheckedTrackColor = FinBg
-                        )
-                    )
                 }
             }
 
@@ -475,7 +484,7 @@ fun PostEmiSheet(
                     Column(modifier = Modifier.padding(12.dp)) {
                         Icon(Icons.Rounded.CreditCard, contentDescription = null, tint = if (chargeToCard) FinSkyBlue else FinTextSecondary, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.height(6.dp))
-                        Text("Add to Card Bill", style = MaterialTheme.typography.labelLarge, color = FinTextPrimary)
+                        Text("Charge to ${cardAccount.accountType.label}", style = MaterialTheme.typography.labelLarge, color = FinTextPrimary)
                         Text("Adds to ${cardAccount.name}", style = MaterialTheme.typography.labelSmall, color = FinTextSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
@@ -969,13 +978,14 @@ fun PayAccountSheet(
     val title = when {
         bill != null -> "Pay Bill (${bill.periodLabel})"
         targetAccount.accountType == AccountType.CREDIT_CARD -> "Pay Credit Card Bill"
+        targetAccount.accountType == AccountType.CREDIT_LINE -> "Repay Credit Line"
         targetAccount.accountType == AccountType.LOAN -> "Pay Loan EMI"
         targetAccount.accountType == AccountType.BORROWED -> "Repay Borrowed"
         targetAccount.accountType == AccountType.LENT -> "Record Repayment"
         else -> "Transfer"
     }
     val category = when (targetAccount.accountType) {
-        AccountType.CREDIT_CARD -> "Credit Card Bill"
+        AccountType.CREDIT_CARD, AccountType.CREDIT_LINE -> "Credit Card Bill"
         AccountType.LOAN -> "Loan EMI"
         AccountType.BORROWED -> "Transfer"
         AccountType.LENT -> "Repayment Received"
@@ -984,7 +994,8 @@ fun PayAccountSheet(
     val owed = abs(targetAccount.balance)
     val defaultAmount = when {
         bill != null -> bill.remainingDue
-        targetAccount.accountType == AccountType.LOAN && (targetAccount.emiAmount ?: 0.0) > 0.0 -> targetAccount.emiAmount!!
+        (targetAccount.accountType == AccountType.LOAN || targetAccount.accountType == AccountType.CREDIT_LINE) &&
+            (targetAccount.emiAmount ?: 0.0) > 0.0 -> targetAccount.emiAmount!!
         owed > 0.0 -> owed
         else -> 0.0
     }
@@ -996,6 +1007,7 @@ fun PayAccountSheet(
             when {
                 bill != null -> "${targetAccount.name} bill (${bill.periodLabel})"
                 targetAccount.accountType == AccountType.CREDIT_CARD -> "${targetAccount.name} bill payment"
+                targetAccount.accountType == AccountType.CREDIT_LINE -> "${targetAccount.name} repayment"
                 targetAccount.accountType == AccountType.LOAN -> "${targetAccount.name} EMI payment"
                 targetAccount.accountType == AccountType.BORROWED -> "Repayment to ${targetAccount.counterparty ?: targetAccount.name}"
                 targetAccount.accountType == AccountType.LENT -> "Repayment from ${targetAccount.counterparty ?: targetAccount.name}"

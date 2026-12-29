@@ -1,6 +1,9 @@
 package com.example.ui.components
 
 import android.graphics.Paint
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -8,6 +11,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -20,6 +24,7 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.unit.dp
@@ -55,6 +60,16 @@ fun CategoryDonutChart(
         }
     }
 
+    val sweepProgress = remember { Animatable(0f) }
+    val chartKey = remember(slices) { slices.map { "${it.label}:${it.value}" } }
+    LaunchedEffect(chartKey) {
+        sweepProgress.snapTo(0f)
+        sweepProgress.animateTo(
+            targetValue = 1f,
+            animationSpec = tween(durationMillis = FinMotion.CHART_MS, easing = FastOutSlowInEasing)
+        )
+    }
+
     Box(
         modifier = modifier.size(220.dp),
         contentAlignment = Alignment.Center
@@ -78,25 +93,33 @@ fun CategoryDonutChart(
                 return@Canvas
             }
 
+            val progress = sweepProgress.value
+            val maxAngle = 360f * progress
+            var accumulated = 0f
             var startAngle = -90f
             val gapDegrees = if (slices.size > 1) 2.5f else 0f
             slices.forEach { slice ->
                 val rawSweep = (slice.value / total * 360.0).toFloat()
-                val sweep = (rawSweep - gapDegrees).coerceAtLeast(1f)
-                drawArc(
-                    color = slice.color,
-                    startAngle = startAngle,
-                    sweepAngle = sweep,
-                    useCenter = false,
-                    topLeft = topLeft,
-                    size = arcSize,
-                    style = Stroke(width = strokeWidth, cap = StrokeCap.Butt)
-                )
+                val visibleRaw = (maxAngle - accumulated).coerceIn(0f, rawSweep)
+                if (visibleRaw > 0.5f) {
+                    val sweep = (visibleRaw - gapDegrees).coerceAtLeast(1f)
+                    drawArc(
+                        color = slice.color,
+                        startAngle = startAngle,
+                        sweepAngle = sweep,
+                        useCenter = false,
+                        topLeft = topLeft,
+                        size = arcSize,
+                        style = Stroke(width = strokeWidth, cap = StrokeCap.Butt)
+                    )
+                }
 
                 val pct = (slice.value / total * 100.0)
-                if (pct >= 12.0) {
-                    // Place 100.0% at bottom for single slice (matching Screenshot 3) or mid-arc for multiple
-                    val midAngleDeg = if (slices.size == 1) 90f else startAngle + sweep / 2f
+                if (pct >= 12.0 && progress > 0.65f) {
+                    val labelAlpha = ((progress - 0.65f) / 0.35f).coerceIn(0f, 1f)
+                    labelPaint.alpha = (labelAlpha * 255).toInt()
+                    val fullSweep = (rawSweep - gapDegrees).coerceAtLeast(1f)
+                    val midAngleDeg = if (slices.size == 1) 90f else startAngle + fullSweep / 2f
                     val midRad = midAngleDeg * PI / 180.0
                     val r = diameter / 2f
                     val cx = size.width / 2f + (r * cos(midRad)).toFloat()
@@ -109,6 +132,7 @@ fun CategoryDonutChart(
                     )
                 }
                 startAngle += rawSweep
+                accumulated += rawSweep
             }
         }
     }
@@ -132,6 +156,18 @@ fun TrendsLineChart(
             textSize = 28f
             color = FinTextTertiary.toArgb()
         }
+    }
+
+    val drawProgress = remember { Animatable(0f) }
+    val seriesKey = remember(points, lineColor, projectionPoint) {
+        Pair(lineColor, points.map { "${it.xLabel}:${it.value}" } + (projectionPoint?.value?.toString().orEmpty()))
+    }
+    LaunchedEffect(seriesKey) {
+        drawProgress.snapTo(0f)
+        drawProgress.animateTo(
+            targetValue = 1f,
+            animationSpec = tween(durationMillis = FinMotion.CHART_MS, easing = FastOutSlowInEasing)
+        )
     }
 
     Canvas(
@@ -201,52 +237,61 @@ fun TrendsLineChart(
         fun xFor(index: Int): Float = leftPad + (index.toFloat() / totalSlots.toFloat()) * chartW
         fun yFor(value: Double): Float = topPad + chartH * (1f - (value / yMax).toFloat().coerceIn(0f, 1f))
 
-        // Line path
-        val path = Path()
-        points.forEachIndexed { idx, pt ->
-            val x = xFor(idx)
-            val y = yFor(pt.value)
-            if (idx == 0) path.moveTo(x, y) else path.lineTo(x, y)
-        }
-        drawPath(
-            path = path,
-            color = lineColor,
-            style = Stroke(width = 2.2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
-        )
+        // Reveal line path & dots smoothly from left to right
+        val revealRight = leftPad + (chartW + 8.dp.toPx()) * drawProgress.value
+        clipRect(
+            left = leftPad - 6.dp.toPx(),
+            top = topPad - 8.dp.toPx(),
+            right = revealRight,
+            bottom = topPad + chartH + 8.dp.toPx()
+        ) {
+            // Line path
+            val path = Path()
+            points.forEachIndexed { idx, pt ->
+                val x = xFor(idx)
+                val y = yFor(pt.value)
+                if (idx == 0) path.moveTo(x, y) else path.lineTo(x, y)
+            }
+            drawPath(
+                path = path,
+                color = lineColor,
+                style = Stroke(width = 2.2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+            )
 
-        // Optional dotted amber projection segment matching Screenshot 3
-        if (projectionPoint != null && points.isNotEmpty()) {
-            val last = points.last()
-            val p1 = Offset(xFor(points.lastIndex), yFor(last.value))
-            val p2 = Offset(xFor(points.size), yFor(projectionPoint.value))
-            drawLine(
-                color = FinAmber,
-                start = p1,
-                end = p2,
-                strokeWidth = 2.dp.toPx(),
-                pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 8f), 0f)
-            )
-            drawCircle(color = FinSurface, radius = 4.dp.toPx(), center = p2)
-            drawCircle(
-                color = FinAmber,
-                radius = 4.dp.toPx(),
-                center = p2,
-                style = Stroke(width = 2.dp.toPx())
-            )
-        }
+            // Optional dotted amber projection segment
+            if (projectionPoint != null && points.isNotEmpty()) {
+                val last = points.last()
+                val p1 = Offset(xFor(points.lastIndex), yFor(last.value))
+                val p2 = Offset(xFor(points.size), yFor(projectionPoint.value))
+                drawLine(
+                    color = FinAmber,
+                    start = p1,
+                    end = p2,
+                    strokeWidth = 2.dp.toPx(),
+                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 8f), 0f)
+                )
+                drawCircle(color = FinSurface, radius = 4.dp.toPx(), center = p2)
+                drawCircle(
+                    color = FinAmber,
+                    radius = 4.dp.toPx(),
+                    center = p2,
+                    style = Stroke(width = 2.dp.toPx())
+                )
+            }
 
-        // Hollow data points (only draw every point when count <= 31)
-        val dotRadius = if (points.size > 20) 3.dp.toPx() else 4.dp.toPx()
-        points.forEachIndexed { idx, pt ->
-            val center = Offset(xFor(idx), yFor(pt.value))
-            val dotColor = if (projectionPoint != null && idx == points.lastIndex) FinAmber else lineColor
-            drawCircle(color = FinSurface, radius = dotRadius, center = center)
-            drawCircle(
-                color = dotColor,
-                radius = dotRadius,
-                center = center,
-                style = Stroke(width = 1.8.dp.toPx())
-            )
+            // Hollow data points (only draw every point when count <= 31)
+            val dotRadius = if (points.size > 20) 3.dp.toPx() else 4.dp.toPx()
+            points.forEachIndexed { idx, pt ->
+                val center = Offset(xFor(idx), yFor(pt.value))
+                val dotColor = if (projectionPoint != null && idx == points.lastIndex) FinAmber else lineColor
+                drawCircle(color = FinSurface, radius = dotRadius, center = center)
+                drawCircle(
+                    color = dotColor,
+                    radius = dotRadius,
+                    center = center,
+                    style = Stroke(width = 1.8.dp.toPx())
+                )
+            }
         }
 
         // Sparse X-axis labels
@@ -279,6 +324,16 @@ fun DayWiseBarChart(
             textSize = 26f
             color = FinTextTertiary.toArgb()
         }
+    }
+
+    val barProgress = remember { Animatable(0f) }
+    val barsKey = remember(points, barColor) { Pair(barColor, points.map { "${it.xLabel}:${it.value}" }) }
+    LaunchedEffect(barsKey) {
+        barProgress.snapTo(0f)
+        barProgress.animateTo(
+            targetValue = 1f,
+            animationSpec = tween(durationMillis = FinMotion.CHART_MS, easing = FastOutSlowInEasing)
+        )
     }
 
     Canvas(
@@ -319,10 +374,13 @@ fun DayWiseBarChart(
         val barW = (slotW * 0.56f).coerceIn(4.dp.toPx(), 24.dp.toPx())
         val labelStep = max(1, points.size / 5)
 
+        val count = points.size.coerceAtLeast(1)
         axisPaint.textAlign = Paint.Align.CENTER
         points.forEachIndexed { idx, pt ->
             val cx = leftPad + slotW * idx + slotW / 2f
-            val h = (pt.value / maxVal).toFloat().coerceIn(0f, 1f) * chartH
+            val staggerStart = (idx.toFloat() / count) * 0.35f
+            val localProgress = ((barProgress.value - staggerStart) / (1f - staggerStart)).coerceIn(0f, 1f)
+            val h = (pt.value / maxVal).toFloat().coerceIn(0f, 1f) * chartH * localProgress
             if (h > 1f) {
                 drawRoundRect(
                     color = barColor,

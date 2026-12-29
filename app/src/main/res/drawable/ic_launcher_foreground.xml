@@ -3,6 +3,6 @@
     <item
         android:width="66dp"
         android:height="66dp"
-        android:drawable="@drawable/finledger_icon_v2_1797877450946"
+        android:drawable="@drawable/ic_finledger_v3_1798013986297"
         android:gravity="center" />
 </layer-list>

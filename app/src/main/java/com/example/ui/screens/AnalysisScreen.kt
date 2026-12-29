@@ -1,9 +1,20 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -40,11 +51,19 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.TransactionRecord
@@ -64,6 +83,8 @@ import com.example.ui.components.TrendPoint
 import com.example.ui.components.TrendsLineChart
 import com.example.ui.components.categoryColor
 import com.example.ui.components.categoryIcon
+import com.example.ui.components.finEntrance
+import com.example.ui.components.rememberAnimatedAmount
 import com.example.ui.theme.FinBg
 import com.example.ui.theme.FinBorder
 import com.example.ui.theme.FinBorderSubtle
@@ -96,6 +117,7 @@ private enum class AnalysisFlowMode(val label: String) {
 fun AnalysisScreen(
     profile: UserProfile?,
     transactions: List<TransactionRecord>,
+    onCategoryClick: (category: String, type: TransactionType) -> Unit,
     contentPadding: PaddingValues
 ) {
     val context = LocalContext.current
@@ -137,6 +159,9 @@ fun AnalysisScreen(
         periodTransactions.filter { it.transactionType == TransactionType.INCOME }.sumOf { it.amount }
     }
     val netBalance = totalIncome - totalSpending
+    val animatedSpending = rememberAnimatedAmount(totalSpending)
+    val animatedIncome = rememberAnimatedAmount(totalIncome)
+    val animatedNetBalance = rememberAnimatedAmount(netBalance)
 
     // Category breakdown
     val categoryTotals = remember(periodTransactions, categoryMode) {
@@ -243,19 +268,33 @@ fun AnalysisScreen(
                             tint = FinTextPrimary
                         )
                     }
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(
-                            text = periodLabel,
-                            style = MaterialTheme.typography.titleLarge,
-                            color = FinTextPrimary
-                        )
-                        Spacer(modifier = Modifier.height(2.dp))
-                        val count = periodTransactions.size
-                        Text(
-                            text = "$count ${if (count == 1) "TRANSACTION" else "TRANSACTIONS"}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = FinTextSecondary
-                        )
+                    AnimatedContent(
+                        targetState = periodOffset to periodLabel,
+                        transitionSpec = {
+                            val forward = targetState.first >= initialState.first
+                            (slideInHorizontally(tween(220, easing = FastOutSlowInEasing)) {
+                                if (forward) it / 3 else -it / 3
+                            } + fadeIn(tween(180))) togetherWith
+                                (slideOutHorizontally(tween(180, easing = FastOutSlowInEasing)) {
+                                    if (forward) -it / 3 else it / 3
+                                } + fadeOut(tween(140)))
+                        },
+                        label = "analysis_period_label"
+                    ) { (_, label) ->
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.titleLarge,
+                                color = FinTextPrimary
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            val count = periodTransactions.size
+                            Text(
+                                text = "$count ${if (count == 1) "TRANSACTION" else "TRANSACTIONS"}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = FinTextSecondary
+                            )
+                        }
                     }
                     IconButton(
                         onClick = {
@@ -278,6 +317,7 @@ fun AnalysisScreen(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .finEntrance(index = 0, initialOffsetY = 20f)
                     .clip(RoundedCornerShape(24.dp))
                     .background(
                         Brush.horizontalGradient(
@@ -298,9 +338,10 @@ fun AnalysisScreen(
                     Column(modifier = Modifier.padding(20.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
+                            horizontalArrangement = Arrangement.spacedBy(16.dp),
+                            verticalAlignment = Alignment.Top
                         ) {
-                            Column {
+                            Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = "SPENDING",
                                     style = MaterialTheme.typography.labelMedium,
@@ -309,14 +350,21 @@ fun AnalysisScreen(
                                     color = FinCoralRed
                                 )
                                 Spacer(modifier = Modifier.height(6.dp))
-                                Text(
-                                    text = formatMoney(totalSpending, currency),
-                                    style = MaterialTheme.typography.headlineLarge,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = FinTextPrimary
+                                AutoResizeAmountText(
+                                    text = formatMoney(animatedSpending, currency),
+                                    baseStyle = MaterialTheme.typography.headlineLarge.copy(
+                                        fontWeight = FontWeight.ExtraBold
+                                    ),
+                                    color = FinTextPrimary,
+                                    textAlign = TextAlign.Start,
+                                    minFontSize = 10.sp,
+                                    modifier = Modifier.fillMaxWidth()
                                 )
                             }
-                            Column(horizontalAlignment = Alignment.End) {
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                horizontalAlignment = Alignment.End
+                            ) {
                                 Text(
                                     text = "INCOME",
                                     style = MaterialTheme.typography.labelMedium,
@@ -325,11 +373,15 @@ fun AnalysisScreen(
                                     color = FinMintGreen
                                 )
                                 Spacer(modifier = Modifier.height(6.dp))
-                                Text(
-                                    text = formatMoney(totalIncome, currency),
-                                    style = MaterialTheme.typography.headlineLarge,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = FinTextPrimary
+                                AutoResizeAmountText(
+                                    text = formatMoney(animatedIncome, currency),
+                                    baseStyle = MaterialTheme.typography.headlineLarge.copy(
+                                        fontWeight = FontWeight.ExtraBold
+                                    ),
+                                    color = FinTextPrimary,
+                                    textAlign = TextAlign.End,
+                                    minFontSize = 10.sp,
+                                    modifier = Modifier.fillMaxWidth()
                                 )
                             }
                         }
@@ -343,19 +395,24 @@ fun AnalysisScreen(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(horizontal = 16.dp, vertical = 14.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
                                     text = "Net Balance",
                                     style = MaterialTheme.typography.bodyLarge,
-                                    color = FinTextSecondary
+                                    color = FinTextSecondary,
+                                    maxLines = 1
                                 )
-                                Text(
-                                    text = formatMoney(netBalance, currency),
-                                    style = MaterialTheme.typography.titleLarge,
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (netBalance > 0.001) FinMintGreen else FinTextPrimary
+                                AutoResizeAmountText(
+                                    text = formatMoney(animatedNetBalance, currency),
+                                    baseStyle = MaterialTheme.typography.titleLarge.copy(
+                                        fontWeight = FontWeight.Bold
+                                    ),
+                                    color = if (netBalance > 0.001) FinMintGreen else FinTextPrimary,
+                                    textAlign = TextAlign.End,
+                                    minFontSize = 10.sp,
+                                    modifier = Modifier.weight(1f)
                                 )
                             }
                         }
@@ -379,7 +436,9 @@ fun AnalysisScreen(
                 shape = RoundedCornerShape(24.dp),
                 color = FinSurface,
                 border = BorderStroke(1.dp, FinBorderSubtle),
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .animateContentSize(tween(280, easing = FastOutSlowInEasing))
             ) {
                 Column(
                     modifier = Modifier.padding(20.dp),
@@ -406,11 +465,21 @@ fun AnalysisScreen(
                     } else {
                         Column(
                             modifier = Modifier.fillMaxWidth(),
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
+                            val selectedType = if (categoryMode == AnalysisFlowMode.SPENDING) {
+                                TransactionType.EXPENSE
+                            } else {
+                                TransactionType.INCOME
+                            }
                             categoryTotals.forEachIndexed { idx, slice ->
                                 Row(
-                                    modifier = Modifier.fillMaxWidth(),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .clickable { onCategoryClick(slice.label, selectedType) }
+                                        .padding(horizontal = 6.dp, vertical = 8.dp)
+                                        .testTag("analysis_category_${slice.label.lowercase().replace(" ", "_")}"),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Box(
@@ -439,6 +508,13 @@ fun AnalysisScreen(
                                         style = MaterialTheme.typography.titleMedium,
                                         fontWeight = FontWeight.Bold,
                                         color = FinTextPrimary
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                        contentDescription = "View ${slice.label} transactions",
+                                        tint = FinTextTertiary,
+                                        modifier = Modifier.size(20.dp)
                                     )
                                 }
                                 if (idx < categoryTotals.lastIndex) {
@@ -685,4 +761,61 @@ private fun buildTrendSeries(
     } else null
 
     return Triple(cum, bars, projection)
+}
+
+@Composable
+private fun AutoResizeAmountText(
+    text: String,
+    baseStyle: TextStyle,
+    color: Color,
+    textAlign: TextAlign,
+    minFontSize: TextUnit = 10.sp,
+    modifier: Modifier = Modifier
+) {
+    val textMeasurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+
+    BoxWithConstraints(modifier = modifier) {
+        val maxWidthPx = with(density) { maxWidth.roundToPx() }
+        val safetyPx = with(density) { 4.dp.roundToPx() }
+        val targetWidthPx = (maxWidthPx - safetyPx).coerceAtLeast(1)
+        val baseSize = if (baseStyle.fontSize != TextUnit.Unspecified) baseStyle.fontSize else 28.sp
+
+        val fittedSize = remember(text, targetWidthPx, baseSize, minFontSize, baseStyle.fontWeight, density.fontScale) {
+            var candidateSp = baseSize.value
+            val minSp = minFontSize.value.coerceAtMost(candidateSp)
+            while (candidateSp > minSp) {
+                val style = baseStyle.copy(
+                    fontSize = candidateSp.sp,
+                    lineHeight = (candidateSp * 1.15f).sp
+                )
+                val measured = textMeasurer.measure(
+                    text = text,
+                    style = style,
+                    maxLines = 1,
+                    softWrap = false,
+                    constraints = Constraints(maxWidth = Constraints.Infinity)
+                )
+                if (measured.size.width <= targetWidthPx) {
+                    break
+                }
+                candidateSp = (candidateSp - 0.5f).coerceAtLeast(minSp)
+            }
+            candidateSp.sp
+        }
+
+        Text(
+            text = text,
+            style = baseStyle.copy(
+                fontSize = fittedSize,
+                lineHeight = fittedSize * 1.15f
+            ),
+            color = color,
+            textAlign = textAlign,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.fillMaxWidth()
+        )
+    }
 }

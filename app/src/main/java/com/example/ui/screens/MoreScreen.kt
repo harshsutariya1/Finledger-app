@@ -24,8 +24,14 @@ import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CloudUpload
-import androidx.compose.material.icons.rounded.CurrencyExchange
+import androidx.compose.material.icons.rounded.DeleteForever
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Fingerprint
+import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.PictureAsPdf
+import androidx.compose.material.icons.rounded.Repeat
+import androidx.compose.material.icons.rounded.SystemUpdate
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.AlertDialog
@@ -59,12 +65,15 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
 import coil.compose.AsyncImage
-import com.example.data.SUPPORTED_CURRENCIES
+import com.example.data.Account
 import com.example.data.TransactionRecord
 import com.example.data.UserProfile
 import com.example.data.formatMoney
 import com.example.data.onGoogleSignInClicked
 import com.example.data.shareCsvExport
+import com.example.ui.components.FinPulseDot
+import com.example.ui.components.finEntrance
+import com.example.ui.theme.FinAmber
 import com.example.ui.theme.FinBg
 import com.example.ui.theme.FinBorder
 import com.example.ui.theme.FinBorderSubtle
@@ -89,12 +98,33 @@ fun MoreScreen(
     photoUrl: String?,
     profile: UserProfile?,
     transactions: List<TransactionRecord>,
+    accounts: List<Account> = emptyList(),
+    accountCount: Int = 0,
+    emiCount: Int = 0,
+    billCount: Int = 0,
+    recurringCount: Int = 0,
+    recurringDueCount: Int = 0,
+    autoDetectEnabled: Boolean = false,
+    autoDetectNeedsPermission: Boolean = false,
+    pendingDetectedCount: Int = 0,
+    isResetting: Boolean = false,
+    appLockEnabled: Boolean = false,
+    appLockStatusMessage: String? = null,
     onSignInSuccess: () -> Unit,
-    onUpdateCurrency: (String) -> Unit,
     onToggleShowBalance: (Boolean) -> Unit,
+    onToggleAppLock: (Boolean) -> Unit = {},
     onUpdateBudget: (Double) -> Unit,
     onOpenAiChat: () -> Unit,
+    aiModelLabel: String = "Gemini 4 Hydrogen",
+    aiModelSubtitle: String = "Switch free model & track limits",
+    onOpenAiModels: () -> Unit = {},
+    onOpenRecurring: () -> Unit = {},
+    onOpenAutoDetect: () -> Unit = {},
     onOpenPaytmImport: () -> Unit,
+    updateSubtitle: String = "Check for in-app APK updates",
+    hasAvailableUpdate: Boolean = false,
+    onOpenAppUpdates: () -> Unit = {},
+    onResetAllData: () -> Unit,
     onSignOut: () -> Unit,
     contentPadding: PaddingValues
 ) {
@@ -107,6 +137,8 @@ fun MoreScreen(
     val budget = profile?.monthlyBudget ?: 0.0
 
     var showBudgetDialog by remember { mutableStateOf(false) }
+    var showResetDialog by remember { mutableStateOf(false) }
+    var showPdfExportSheet by remember { mutableStateOf(false) }
     var isSigningIn by remember { mutableStateOf(false) }
     var authError by remember { mutableStateOf<String?>(null) }
 
@@ -136,7 +168,9 @@ fun MoreScreen(
                 shape = RoundedCornerShape(22.dp),
                 color = FinSurface,
                 border = BorderStroke(1.dp, FinBorderSubtle),
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .finEntrance(index = 0)
             ) {
                 if (isSignedIn) {
                     Row(
@@ -273,49 +307,48 @@ fun MoreScreen(
                 shape = RoundedCornerShape(22.dp),
                 color = FinSurface,
                 border = BorderStroke(1.dp, FinBorderSubtle),
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .finEntrance(index = 1)
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(
-                            imageVector = Icons.Rounded.CurrencyExchange,
+                            imageVector = Icons.Rounded.Fingerprint,
                             contentDescription = null,
                             tint = FinSkyBlue,
                             modifier = Modifier.size(20.dp)
                         )
                         Spacer(modifier = Modifier.width(12.dp))
-                        Text(
-                            text = "Currency",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = FinTextPrimary,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                            SUPPORTED_CURRENCIES.forEach { sym ->
-                                val selected = sym == currency
-                                Box(
-                                    contentAlignment = Alignment.Center,
-                                    modifier = Modifier
-                                        .size(48.dp)
-                                        .clip(CircleShape)
-                                        .clickable { onUpdateCurrency(sym) }
-                                ) {
-                                    Surface(
-                                        shape = CircleShape,
-                                        color = if (selected) FinWhite else FinSurfaceMuted,
-                                        modifier = Modifier.size(36.dp)
-                                    ) {
-                                        Box(contentAlignment = Alignment.Center) {
-                                            Text(
-                                                text = sym,
-                                                fontWeight = FontWeight.Bold,
-                                                color = if (selected) FinOnWhite else FinTextPrimary
-                                            )
-                                        }
-                                    }
-                                }
-                            }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "App Lock (Fingerprint / PIN)",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = FinTextPrimary
+                            )
+                            Text(
+                                text = if (!appLockStatusMessage.isNullOrBlank()) {
+                                    appLockStatusMessage
+                                } else {
+                                    "Use device fingerprint or screen lock PIN"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (!appLockStatusMessage.isNullOrBlank()) FinCoralRed else FinTextSecondary
+                            )
                         }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Switch(
+                            checked = appLockEnabled,
+                            onCheckedChange = onToggleAppLock,
+                            modifier = Modifier.testTag("more_app_lock_switch"),
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = FinOnWhite,
+                                checkedTrackColor = FinWhite,
+                                uncheckedThumbColor = FinTextSecondary,
+                                uncheckedTrackColor = FinSurfaceMuted,
+                                uncheckedBorderColor = FinBorder
+                            )
+                        )
                     }
 
                     HorizontalDivider(
@@ -394,7 +427,9 @@ fun MoreScreen(
                 shape = RoundedCornerShape(22.dp),
                 color = FinSurface,
                 border = BorderStroke(1.dp, FinBorderSubtle),
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .finEntrance(index = 2)
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Row(
@@ -445,6 +480,162 @@ fun MoreScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(12.dp))
+                            .clickable(onClick = onOpenAiModels)
+                            .padding(vertical = 6.dp)
+                            .testTag("more_ai_models"),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(FinVioletBg),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Tune,
+                                contentDescription = null,
+                                tint = FinViolet,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "AI Model & Limits",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = FinTextPrimary
+                            )
+                            Text(
+                                text = "$aiModelLabel • $aiModelSubtitle",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = FinTextSecondary
+                            )
+                        }
+                    }
+
+                    HorizontalDivider(
+                        color = FinBorderSubtle,
+                        thickness = 0.5.dp,
+                        modifier = Modifier.padding(vertical = 12.dp)
+                    )
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable(onClick = onOpenRecurring)
+                            .padding(vertical = 6.dp)
+                            .testTag("more_recurring"),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(FinVioletBg),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Repeat,
+                                contentDescription = null,
+                                tint = FinViolet,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Recurring transactions",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = FinTextPrimary
+                            )
+                            Text(
+                                text = if (recurringCount == 0) {
+                                    "Auto-post subscriptions, bills & salary"
+                                } else {
+                                    buildString {
+                                        append("$recurringCount ${if (recurringCount == 1) "rule" else "rules"}")
+                                        if (recurringDueCount > 0) append(" • $recurringDueCount due")
+                                        else append(" • Auto-posting")
+                                    }
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = FinTextSecondary
+                            )
+                        }
+                    }
+
+                    HorizontalDivider(
+                        color = FinBorderSubtle,
+                        thickness = 0.5.dp,
+                        modifier = Modifier.padding(vertical = 12.dp)
+                    )
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable(onClick = onOpenAutoDetect)
+                            .padding(vertical = 6.dp)
+                            .testTag("more_auto_detect"),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(
+                                    if (autoDetectEnabled) FinAmber.copy(alpha = 0.16f) else FinSkyBlueDim
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.NotificationsActive,
+                                contentDescription = null,
+                                tint = if (autoDetectEnabled) FinAmber else FinSkyBlue,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Auto-detect transactions",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = FinTextPrimary
+                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                if (autoDetectEnabled && !autoDetectNeedsPermission) {
+                                    FinPulseDot(color = FinAmber, size = 7.dp)
+                                }
+                                Text(
+                                    text = when {
+                                        autoDetectEnabled && autoDetectNeedsPermission -> "Needs Notification Access"
+                                        autoDetectEnabled && pendingDetectedCount > 0 -> "Active • $pendingDetectedCount waiting to review"
+                                        autoDetectEnabled -> "Active • Listening locally for alerts"
+                                        pendingDetectedCount > 0 -> "$pendingDetectedCount waiting to review"
+                                        else -> "Detect bank & UPI payment alerts on-device"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (autoDetectEnabled && autoDetectNeedsPermission) FinAmber else FinTextSecondary
+                                )
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(
+                        color = FinBorderSubtle,
+                        thickness = 0.5.dp,
+                        modifier = Modifier.padding(vertical = 12.dp)
+                    )
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
                             .clickable(onClick = onOpenPaytmImport)
                             .padding(vertical = 6.dp)
                             .testTag("more_import_paytm"),
@@ -467,12 +658,56 @@ fun MoreScreen(
                         Spacer(modifier = Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Import Paytm Statement (PDF)",
+                                text = "Import Transactions (PDF & Images)",
                                 style = MaterialTheme.typography.titleMedium,
                                 color = FinTextPrimary
                             )
                             Text(
-                                text = "Detect linked banks & preview transactions",
+                                text = "Scan statements, screenshots & receipts with AI",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = FinTextSecondary
+                            )
+                        }
+                    }
+
+                    HorizontalDivider(
+                        color = FinBorderSubtle,
+                        thickness = 0.5.dp,
+                        modifier = Modifier.padding(vertical = 12.dp)
+                    )
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { showPdfExportSheet = true }
+                            .padding(vertical = 6.dp)
+                            .testTag("more_export_pdf"),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(FinSkyBlueDim),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.PictureAsPdf,
+                                contentDescription = null,
+                                tint = FinSkyBlue,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Export transactions (PDF)",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = FinTextPrimary
+                            )
+                            Text(
+                                text = "Customizable report templates & charts",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = FinTextSecondary
                             )
@@ -524,6 +759,119 @@ fun MoreScreen(
                             )
                         }
                     }
+
+                    HorizontalDivider(
+                        color = FinBorderSubtle,
+                        thickness = 0.5.dp,
+                        modifier = Modifier.padding(vertical = 12.dp)
+                    )
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable(onClick = onOpenAppUpdates)
+                            .padding(vertical = 6.dp)
+                            .testTag("more_app_updates"),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(
+                                    if (hasAvailableUpdate) FinAmber.copy(alpha = 0.16f) else FinSkyBlueDim
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.SystemUpdate,
+                                contentDescription = null,
+                                tint = if (hasAvailableUpdate) FinAmber else FinSkyBlue,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "App Updates",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = FinTextPrimary
+                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                if (hasAvailableUpdate) {
+                                    FinPulseDot(color = FinAmber, size = 7.dp)
+                                }
+                                Text(
+                                    text = updateSubtitle,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (hasAvailableUpdate) FinAmber else FinTextSecondary
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Reset & Start Fresh Card
+        item {
+            Surface(
+                shape = RoundedCornerShape(22.dp),
+                color = FinSurface,
+                border = BorderStroke(1.dp, FinCoralRed.copy(alpha = 0.28f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .finEntrance(index = 3)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(22.dp))
+                        .clickable(enabled = !isResetting) { showResetDialog = true }
+                        .padding(16.dp)
+                        .testTag("more_reset_all_btn"),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(FinCoralRed.copy(alpha = 0.14f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (isResetting) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                color = FinCoralRed,
+                                strokeWidth = 2.dp
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.DeleteForever,
+                                contentDescription = null,
+                                tint = FinCoralRed,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Delete everything & start fresh",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = FinCoralRed
+                        )
+                        Text(
+                            text = "Clear all accounts, transactions, recurring, EMIs & bills",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = FinTextSecondary
+                        )
+                    }
                 }
             }
         }
@@ -563,6 +911,55 @@ fun MoreScreen(
                 }
             }
         }
+    }
+
+    if (showResetDialog) {
+        AlertDialog(
+            onDismissRequest = { if (!isResetting) showResetDialog = false },
+            containerColor = FinSurfaceElevated,
+            title = { Text("Delete everything & start fresh?", color = FinTextPrimary, fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    buildString {
+                        append("This will permanently remove ")
+                        append("$accountCount ${if (accountCount == 1) "account" else "accounts"}, ")
+                        append("${transactions.size} ${if (transactions.size == 1) "transaction" else "transactions"}, ")
+                        append("$recurringCount ${if (recurringCount == 1) "recurring rule" else "recurring rules"}, ")
+                        append("$emiCount ${if (emiCount == 1) "EMI" else "EMIs"}, and ")
+                        append("$billCount ${if (billCount == 1) "bill" else "bills"}")
+                        if (isSignedIn) append(" from your Google account (cloud sync)")
+                        else append(" from this device")
+                        append(", reset your monthly budget, and leave a single empty Cash account.\n\nThis cannot be undone.")
+                    },
+                    color = FinTextSecondary,
+                    style = MaterialTheme.typography.bodyMedium
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showResetDialog = false
+                        onResetAllData()
+                    },
+                    enabled = !isResetting,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = FinCoralRed,
+                        contentColor = FinWhite
+                    ),
+                    modifier = Modifier.testTag("more_reset_confirm_btn")
+                ) {
+                    Text("Delete everything", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showResetDialog = false },
+                    enabled = !isResetting
+                ) {
+                    Text("Cancel", color = FinTextSecondary)
+                }
+            }
+        )
     }
 
     if (showBudgetDialog) {
@@ -630,6 +1027,15 @@ fun MoreScreen(
                     Text("Cancel", color = FinTextSecondary)
                 }
             }
+        )
+    }
+
+    if (showPdfExportSheet) {
+        PdfExportSheet(
+            transactions = transactions,
+            accounts = accounts,
+            currencySymbol = currency,
+            onDismiss = { showPdfExportSheet = false }
         )
     }
 }
