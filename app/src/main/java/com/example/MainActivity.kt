@@ -90,6 +90,9 @@ import com.example.update.AppUpdateInfo
 import com.example.update.AppUpdateManager
 import com.example.update.AppUpdateUiState
 import com.example.update.UpdateSettings
+import com.example.widget.WidgetActions
+import com.example.widget.WidgetDataStore
+import com.example.widget.computeWidgetSnapshot
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import com.example.ui.theme.FinBg
@@ -130,6 +133,7 @@ private sealed interface OverlayRoute {
 
 class MainActivity : FragmentActivity() {
     private val pendingDetectedAlertId = mutableStateOf<String?>(null)
+    private val pendingWidgetAction = mutableStateOf<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -138,6 +142,7 @@ class MainActivity : FragmentActivity() {
         configureAppCheck(this, intent)
         AutoDetectNotificationHelper.ensureChannel(this)
         extractDetectedAlertId(intent)
+        extractWidgetAction(intent)
 
         enableEdgeToEdge()
         setContent {
@@ -145,7 +150,9 @@ class MainActivity : FragmentActivity() {
                 FinLedgerRoot(
                     activity = this,
                     pendingDetectedAlertId = pendingDetectedAlertId.value,
-                    onConsumeDetectedAlertId = { pendingDetectedAlertId.value = null }
+                    onConsumeDetectedAlertId = { pendingDetectedAlertId.value = null },
+                    pendingWidgetAction = pendingWidgetAction.value,
+                    onConsumeWidgetAction = { pendingWidgetAction.value = null }
                 )
             }
         }
@@ -155,6 +162,7 @@ class MainActivity : FragmentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         extractDetectedAlertId(intent)
+        extractWidgetAction(intent)
     }
 
     private fun extractDetectedAlertId(intent: Intent?) {
@@ -164,13 +172,23 @@ class MainActivity : FragmentActivity() {
             intent.removeExtra(AutoDetectNotificationHelper.EXTRA_DETECTED_ALERT_ID)
         }
     }
+
+    private fun extractWidgetAction(intent: Intent?) {
+        val action = intent?.getStringExtra(WidgetActions.EXTRA_WIDGET_ACTION)
+        if (!action.isNullOrBlank()) {
+            pendingWidgetAction.value = action
+            intent.removeExtra(WidgetActions.EXTRA_WIDGET_ACTION)
+        }
+    }
 }
 
 @Composable
 private fun FinLedgerRoot(
     activity: FragmentActivity,
     pendingDetectedAlertId: String?,
-    onConsumeDetectedAlertId: () -> Unit
+    onConsumeDetectedAlertId: () -> Unit,
+    pendingWidgetAction: String?,
+    onConsumeWidgetAction: () -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -346,6 +364,8 @@ private fun FinLedgerRoot(
                     onToggleAppLock = onToggleAppLock,
                     pendingDetectedAlertId = pendingDetectedAlertId,
                     onConsumeDetectedAlertId = onConsumeDetectedAlertId,
+                    pendingWidgetAction = if (isAppUnlocked) pendingWidgetAction else null,
+                    onConsumeWidgetAction = onConsumeWidgetAction,
                     onTabChange = { currentTab = it },
                     onAuthChanged = { currentUser = Firebase.auth.currentUser }
                 )
@@ -374,6 +394,8 @@ private fun FinLedgerAppShell(
     onToggleAppLock: (Boolean) -> Unit,
     pendingDetectedAlertId: String?,
     onConsumeDetectedAlertId: () -> Unit,
+    pendingWidgetAction: String?,
+    onConsumeWidgetAction: () -> Unit,
     onTabChange: (AppTab) -> Unit,
     onAuthChanged: () -> Unit
 ) {
@@ -456,6 +478,70 @@ private fun FinLedgerAppShell(
     var showAddAccountSheet by remember { mutableStateOf(false) }
     var showHomeAiSheet by remember { mutableStateOf(false) }
     var editingAccount by remember { mutableStateOf<Account?>(null) }
+
+    LaunchedEffect(
+        accountsState,
+        transactionsState,
+        billsState,
+        recurringState,
+        profileState,
+        pendingDetectedAlerts.size
+    ) {
+        if (accountsState is UiState.Success && transactionsState is UiState.Success) {
+            val snap = computeWidgetSnapshot(
+                profile = (profileState as? UiState.Success)?.data,
+                accounts = (accountsState as UiState.Success).data,
+                transactions = (transactionsState as UiState.Success).data,
+                bills = (billsState as? UiState.Success)?.data.orEmpty(),
+                recurringRules = (recurringState as? UiState.Success)?.data.orEmpty(),
+                pendingAlertCount = pendingDetectedAlerts.size
+            )
+            WidgetDataStore.syncFromApp(context.applicationContext, snap)
+        }
+    }
+
+    LaunchedEffect(pendingWidgetAction) {
+        val action = pendingWidgetAction ?: return@LaunchedEffect
+        when (action) {
+            WidgetActions.NAV_EXPENSE -> {
+                showHomeAiSheet = false
+                overlay = OverlayRoute.AddTransaction(initialType = TransactionType.EXPENSE)
+            }
+            WidgetActions.NAV_INCOME -> {
+                showHomeAiSheet = false
+                overlay = OverlayRoute.AddTransaction(initialType = TransactionType.INCOME)
+            }
+            WidgetActions.NAV_TRANSFER -> {
+                showHomeAiSheet = false
+                overlay = OverlayRoute.AddTransaction(initialType = TransactionType.TRANSFER)
+            }
+            WidgetActions.NAV_AI_VOICE -> {
+                overlay = OverlayRoute.None
+                onTabChange(AppTab.HOME)
+                vm.clearAiState()
+                showHomeAiSheet = true
+            }
+            WidgetActions.NAV_RECURRING -> {
+                showHomeAiSheet = false
+                overlay = OverlayRoute.Recurring
+            }
+            WidgetActions.NAV_AUTO_DETECT -> {
+                showHomeAiSheet = false
+                overlay = OverlayRoute.AutoDetect
+            }
+            WidgetActions.NAV_ACCOUNTS -> {
+                showHomeAiSheet = false
+                overlay = OverlayRoute.None
+                onTabChange(AppTab.ACCOUNTS)
+            }
+            WidgetActions.NAV_HOME -> {
+                showHomeAiSheet = false
+                overlay = OverlayRoute.None
+                onTabChange(AppTab.HOME)
+            }
+        }
+        onConsumeWidgetAction()
+    }
 
     LaunchedEffect(pendingDetectedAlertId, pendingDetectedAlerts) {
         val targetId = pendingDetectedAlertId ?: return@LaunchedEffect

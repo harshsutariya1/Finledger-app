@@ -3,4 +3,13 @@
     <string name="payment_listener_service_label">FinLedger Transaction Detector</string>
     <string name="detected_channel_name">Detected transactions</string>
     <string name="detected_channel_desc">Alerts when a bank, card, or UPI payment notification is detected so you can review and add it.</string>
+    <string name="widget_toggle_balance">Toggle balance visibility</string>
+    <string name="widget_snapshot_label">FinLedger Overview</string>
+    <string name="widget_snapshot_desc">Total balance, monthly spending vs. income, budget bar, and quick add shortcuts.</string>
+    <string name="widget_quick_actions_label">FinLedger Quick Log</string>
+    <string name="widget_quick_actions_desc">One-tap shortcuts to log Expense, Income, Transfer, or AI Voice entry with today\'s spend.</string>
+    <string name="widget_daily_pulse_label">FinLedger Today</string>
+    <string name="widget_daily_pulse_desc">Compact view of today\'s spending, remaining monthly budget, and instant log buttons.</string>
+    <string name="widget_upcoming_bills_label">FinLedger Upcoming</string>
+    <string name="widget_upcoming_bills_desc">Track upcoming credit card bills and recurring transactions right on your home screen.</string>
 </resources>

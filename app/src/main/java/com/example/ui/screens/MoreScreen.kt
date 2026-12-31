@@ -34,6 +34,7 @@ import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.Widgets
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -139,6 +140,7 @@ fun MoreScreen(
     var showBudgetDialog by remember { mutableStateOf(false) }
     var showResetDialog by remember { mutableStateOf(false) }
     var showPdfExportSheet by remember { mutableStateOf(false) }
+    var showWidgetsSheet by remember { mutableStateOf(false) }
     var isSigningIn by remember { mutableStateOf(false) }
     var authError by remember { mutableStateOf<String?>(null) }
 
@@ -770,6 +772,50 @@ fun MoreScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(12.dp))
+                            .clickable { showWidgetsSheet = true }
+                            .padding(vertical = 6.dp)
+                            .testTag("more_home_widgets"),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(FinSkyBlueDim),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Widgets,
+                                contentDescription = null,
+                                tint = FinSkyBlue,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Home screen widgets",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = FinTextPrimary
+                            )
+                            Text(
+                                text = "4 widgets • Balance, quick log, today & upcoming bills",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = FinTextSecondary
+                            )
+                        }
+                    }
+
+                    HorizontalDivider(
+                        color = FinBorderSubtle,
+                        thickness = 0.5.dp,
+                        modifier = Modifier.padding(vertical = 12.dp)
+                    )
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
                             .clickable(onClick = onOpenAppUpdates)
                             .padding(vertical = 6.dp)
                             .testTag("more_app_updates"),
@@ -1037,5 +1083,9 @@ fun MoreScreen(
             currencySymbol = currency,
             onDismiss = { showPdfExportSheet = false }
         )
+    }
+
+    if (showWidgetsSheet) {
+        HomeWidgetsSheet(onDismiss = { showWidgetsSheet = false })
     }
 }

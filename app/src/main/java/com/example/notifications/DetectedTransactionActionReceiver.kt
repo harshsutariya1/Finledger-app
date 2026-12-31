@@ -4,8 +4,10 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import com.example.data.LocalStore
+import com.example.widget.WidgetDataStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 class DetectedTransactionActionReceiver : BroadcastReceiver() {
@@ -18,7 +20,10 @@ class DetectedTransactionActionReceiver : BroadcastReceiver() {
         val pendingResult = goAsync()
         CoroutineScope(Dispatchers.IO).launch {
             try {
-                LocalStore(context.applicationContext).dismissPendingDetectedAlert(alertId)
+                val store = LocalStore(context.applicationContext)
+                store.dismissPendingDetectedAlert(alertId)
+                val remainingCount = store.pendingDetectedFlow.first().size
+                WidgetDataStore.updatePendingAlertCount(context.applicationContext, remainingCount)
             } finally {
                 pendingResult.finish()
             }

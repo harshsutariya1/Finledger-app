@@ -44,6 +44,63 @@
             android:name=".notifications.DetectedTransactionActionReceiver"
             android:exported="false" />
 
+        <receiver
+            android:name=".widget.SnapshotWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_snapshot_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_snapshot_info" />
+        </receiver>
+
+        <receiver
+            android:name=".widget.QuickActionsWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_quick_actions_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_quick_actions_info" />
+        </receiver>
+
+        <receiver
+            android:name=".widget.DailyPulseWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_daily_pulse_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_daily_pulse_info" />
+        </receiver>
+
+        <receiver
+            android:name=".widget.UpcomingBillsWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_upcoming_bills_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_upcoming_bills_info" />
+        </receiver>
+
+        <receiver
+            android:name=".widget.WidgetActionReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.aistudio.finledger.widget.ACTION_TOGGLE_PRIVACY" />
+                <action android:name="com.aistudio.finledger.widget.ACTION_REFRESH_ALL" />
+            </intent-filter>
+        </receiver>
+
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"

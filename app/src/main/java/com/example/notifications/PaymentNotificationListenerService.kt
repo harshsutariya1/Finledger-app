@@ -4,6 +4,7 @@ import android.app.Notification
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import com.example.data.LocalStore
+import com.example.widget.WidgetDataStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -72,6 +73,8 @@ class PaymentNotificationListenerService : NotificationListenerService() {
                         alert = alert,
                         currencySymbol = profile.currencySymbol
                     )
+                    val pendingCount = localStore.pendingDetectedFlow.first().size
+                    WidgetDataStore.updatePendingAlertCount(applicationContext, pendingCount)
                 }
             }
         }

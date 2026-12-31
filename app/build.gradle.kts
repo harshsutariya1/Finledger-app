@@ -16,8 +16,8 @@ android {
     applicationId = "com.aistudio.finledger.kqrvmx"
     minSdk = 24
     targetSdk = 37
-    versionCode = 1
-    versionName = "1.0"
+    versionCode = 2
+    versionName = "1.1"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -74,7 +74,7 @@ android {
 // to match the convention used in Web projects.
 secrets {
   propertiesFileName = ".env"
-  defaultPropertiesFileName = ".env.example"
+  defaultPropertiesFileName = ".env"
   ignoreList.add("FIREBASE_APPCHECK_DEBUG_TOKEN")
 }
 
